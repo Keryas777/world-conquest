@@ -720,6 +720,7 @@ static partial class GlobalFrontierLab
         var map = borders.ToDictionary(border => border.Key, border => border.SourceLines, StringComparer.Ordinal);
         var result = BuildTerritoriesForMethod("source", borders, map, allSourceBorders, coast, territories,
             allowFullUnionNodingFallback: false);
+        Console.WriteLine($"Source network audit phase: polygonization complete in {phase.Elapsed.TotalSeconds:F1}s; faces={result.FaceCount}, assigned={result.Territories.Count}/{territories.Count}, missing={result.MissingTerritoryCount}, invalid={result.InvalidTerritoryCount}, unassigned={result.UnassignedFaceCount}.");
         var sourceAdjacencies = borders.Select(border => border.Key).ToHashSet(StringComparer.Ordinal);
         var rebuiltAdjacencies = GetTerritoryAdjacencies(result.Territories);
         var adjacencyChanges = ChangedTerritoryAdjacencies(sourceAdjacencies, rebuiltAdjacencies);
@@ -750,6 +751,7 @@ static partial class GlobalFrontierLab
         var audit = new
         {
             schema = "world-conquest.global-frontier-source-network-audit.v1",
+            status = "completed",
             generatedUtc = DateTime.UtcNow.ToString("O"),
             method = "exact source territory masks; canonical shared borders plus coastline; no simplification",
             source = new { cellCount = cells.Length, territoryCount = territories.Count, sharedBorderPairCount = borders.Count,
@@ -849,7 +851,7 @@ static partial class GlobalFrontierLab
         }
         catch (Exception error)
         {
-            Console.WriteLine($"Global reconstruction {method}: indexed-noded polygonization raised {error.GetType().Name}.");
+            Console.WriteLine($"Global reconstruction {method}: indexed-noded polygonization raised {error.GetType().Name}: {error.Message}");
         }
 
         if (!allowFullUnionNodingFallback)
