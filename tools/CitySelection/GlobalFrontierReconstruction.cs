@@ -704,6 +704,7 @@ static partial class GlobalFrontierLab
         var coast = EnumerateLines(land.Boundary).Where(line => line.NumPoints >= 2).ToArray();
         var lineworkComponentCount = borders.Sum(border => border.SourceLines.Length) + coast.Length;
         Console.WriteLine($"Source network audit phase: masks={territories.Count}, shared pairs={borders.Count}, shared components={borders.Sum(border => border.SourceLines.Length)}, coast components={coast.Length}, {phase.Elapsed.TotalSeconds:F1}s.");
+        var endpointDiagnostics = DiagnoseSourceBorderEndpointContacts(borders, coast);
 
         var path = Path.Combine(outDir, "global-frontier-source-network-audit.json");
         var checkpoint = new
@@ -714,7 +715,8 @@ static partial class GlobalFrontierLab
             method = "exact source territory masks; canonical shared borders plus coastline; no simplification",
             source = new { cellCount = cells.Length, territoryCount = territories.Count, sharedBorderPairCount = borders.Count,
                 sharedBorderComponentCount = borders.Sum(border => border.SourceLines.Length), coastComponentCount = coast.Length,
-                lineworkComponentCount, sourceLandComponentCount = PolygonComponentCount(land), sourceLandHoleCount = PolygonHoleCount(land) },
+                lineworkComponentCount, sourceLandComponentCount = PolygonComponentCount(land), sourceLandHoleCount = PolygonHoleCount(land),
+                borderEndpointContacts = endpointDiagnostics.Summary },
             phaseElapsedMilliseconds = phase.ElapsedMilliseconds
         };
         await File.WriteAllTextAsync(path, JsonSerializer.Serialize(checkpoint, new JsonSerializerOptions { WriteIndented = true }));
@@ -760,7 +762,9 @@ static partial class GlobalFrontierLab
             method = "exact source territory masks; canonical shared borders plus coastline; no simplification",
             source = new { cellCount = cells.Length, territoryCount = territories.Count, sharedBorderPairCount = borders.Count,
                 sharedBorderComponentCount = borders.Sum(border => border.SourceLines.Length), coastComponentCount = coast.Length,
-                lineworkComponentCount, sourceLandComponentCount = PolygonComponentCount(land), sourceLandHoleCount = PolygonHoleCount(land) },
+                lineworkComponentCount, sourceLandComponentCount = PolygonComponentCount(land), sourceLandHoleCount = PolygonHoleCount(land),
+                borderEndpointContacts = endpointDiagnostics.Summary },
+            borderEndpointGapCandidates = endpointDiagnostics.Candidates,
             result = new { polygonizedFaceCount = result.FaceCount, assignedTerritoryCount = result.Territories.Count,
                 missingTerritoryCount = result.MissingTerritoryCount, missingTerritories = result.MissingTerritories,
                 invalidTerritoryCount = result.InvalidTerritoryCount, invalidTerritories = result.InvalidTerritories,
@@ -778,6 +782,68 @@ static partial class GlobalFrontierLab
         };
         await File.WriteAllTextAsync(path, JsonSerializer.Serialize(audit, new JsonSerializerOptions { WriteIndented = true }));
         Console.WriteLine($"Source network audit completed: faces={result.FaceCount}, assigned={result.Territories.Count}/{territories.Count}, missing={result.MissingTerritoryCount}, invalid={result.InvalidTerritoryCount}, unassigned={result.UnassignedFaceCount}, adjacency changes={adjacencyChanges.Length}, elapsed={phase.Elapsed.TotalSeconds:F1}s; diagnostics saved to {path}.");
+    }
+
+    private sealed record BorderEndpointGap(string Border, int ComponentIndex, double X, double Y,
+        string? NearestNetworkComponent, bool? NearestIsCoast, double DistanceDegrees);
+
+    private sealed record EndpointContactDiagnostics(object Summary, BorderEndpointGap[] Candidates);
+
+    private static EndpointContactDiagnostics DiagnoseSourceBorderEndpointContacts(
+        IReadOnlyList<TerritoryBorder> borders, IReadOnlyList<LineString> coast)
+    {
+        const double candidateRadiusDegrees = 0.01;
+        var networkLines = borders.SelectMany(border => border.SourceLines.Select((line, componentIndex) =>
+                (Border: border.Key, ComponentIndex: componentIndex, IsCoast: false, Line: line)))
+            .Concat(coast.Select((line, index) => (Border: $"coast:{index}", ComponentIndex: 0, IsCoast: true, Line: line)))
+            .ToArray();
+        var index = new STRtree<int>();
+        for (var i = 0; i < networkLines.Length; i++) index.Insert(networkLines[i].Line.EnvelopeInternal, i);
+        index.Build();
+        var distances = new List<BorderEndpointGap>();
+        foreach (var border in borders)
+        for (var componentIndex = 0; componentIndex < border.SourceLines.Length; componentIndex++)
+        {
+            var line = border.SourceLines[componentIndex];
+            foreach (var endpoint in new[] { line.GetCoordinateN(0), line.GetCoordinateN(line.NumPoints - 1) })
+            {
+                var point = Factory.CreatePoint(endpoint);
+                var envelope = new Envelope(endpoint);
+                envelope.ExpandBy(candidateRadiusDegrees);
+                var nearest = double.PositiveInfinity;
+                var nearestIndex = -1;
+                foreach (var candidateIndex in index.Query(envelope))
+                {
+                    if (networkLines[candidateIndex].Border == border.Key && networkLines[candidateIndex].ComponentIndex == componentIndex &&
+                        !networkLines[candidateIndex].IsCoast) continue;
+                    var distance = point.Distance(networkLines[candidateIndex].Line);
+                    if (distance >= nearest) continue;
+                    nearest = distance;
+                    nearestIndex = candidateIndex;
+                }
+                var candidate = nearestIndex < 0 ? default : networkLines[nearestIndex];
+                distances.Add(new BorderEndpointGap(border.Key, componentIndex, endpoint.X, endpoint.Y,
+                    nearestIndex < 0 ? null : candidate.Border, nearestIndex < 0 ? null : candidate.IsCoast,
+                    nearestIndex < 0 ? double.PositiveInfinity : nearest));
+            }
+        }
+        var tolerance = 1e-12;
+        var summary = new
+        {
+            endpointCount = distances.Count,
+            exactOrCurrentTolerance = distances.Count(item => item.DistanceDegrees <= tolerance),
+            greaterThanCurrentToleranceTo1eMinus9 = distances.Count(item => item.DistanceDegrees > tolerance && item.DistanceDegrees <= 1e-9),
+            greaterThan1eMinus9To1eMinus7 = distances.Count(item => item.DistanceDegrees > 1e-9 && item.DistanceDegrees <= 1e-7),
+            greaterThan1eMinus7To1eMinus5 = distances.Count(item => item.DistanceDegrees > 1e-7 && item.DistanceDegrees <= 1e-5),
+            greaterThan1eMinus5To1eMinus3 = distances.Count(item => item.DistanceDegrees > 1e-5 && item.DistanceDegrees <= 1e-3),
+            greaterThan1eMinus3ToCandidateRadius = distances.Count(item => item.DistanceDegrees > 1e-3 && item.DistanceDegrees <= candidateRadiusDegrees),
+            noOtherNetworkWithinCandidateRadius = distances.Count(item => double.IsPositiveInfinity(item.DistanceDegrees)),
+            currentCoastContactToleranceDegrees = tolerance,
+            candidateSearchRadiusDegrees = candidateRadiusDegrees
+        };
+        var candidates = distances.Where(item => item.DistanceDegrees > tolerance && item.DistanceDegrees <= candidateRadiusDegrees)
+            .OrderBy(item => item.DistanceDegrees).Take(100).ToArray();
+        return new EndpointContactDiagnostics(summary, candidates);
     }
 
     private static object ToLineDiagnostic(Geometry line) => new
