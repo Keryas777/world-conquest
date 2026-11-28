@@ -35,7 +35,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          fetch-depth: 0
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
@@ -48,7 +48,11 @@ jobs:
           global_only=false
           source_network_only=false
           if [[ "${{ github.event_name }}" == "pull_request" || "${{ github.event_name }}" == "push" ]]; then
-            changed="$(git diff --name-only HEAD^ HEAD)"
+            if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+              changed="$(git diff-tree --no-commit-id --name-only -r "${{ github.event.pull_request.head.sha }}")"
+            else
+              changed="$(git diff-tree --no-commit-id --name-only -r HEAD)"
+            fi
             echo "Changed in ${{ github.event_name }}:"
             echo "$changed"
             if [[ -n "$changed" ]] && ! echo "$changed" | grep -Ev '^(tools/CitySelection/(BoundaryNodeChainLab|Program)\.cs|docs/c4-boundary-node-chain-lab\.html|\.github/workflows/city-selection-lab\.yml)$' >/dev/null; then
