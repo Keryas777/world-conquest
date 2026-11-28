@@ -28,7 +28,11 @@ static partial class GlobalFrontierLab
     private sealed record TerritoryOverlap(string A, string B, double AreaKm2);
     private sealed record PolygonizationResult(Dictionary<string, Geometry> Territories,
         int FaceCount, int UnassignedFaceCount, int ExcludedWaterFaceCount,
-        string[] MissingTerritories, string[] InvalidTerritories, bool FullUnionNodingFallback = false)
+        string[] MissingTerritories, string[] InvalidTerritories, bool FullUnionNodingFallback = false,
+        int DangleCount = 0, double DangleLength = 0,
+        int CutEdgeCount = 0, double CutEdgeLength = 0,
+        int InvalidRingCount = 0, double InvalidRingLength = 0,
+        Geometry[]? Dangles = null, Geometry[]? CutEdges = null, Geometry[]? InvalidRings = null)
     {
         public int MissingTerritoryCount => MissingTerritories.Length;
         public int InvalidTerritoryCount => InvalidTerritories.Length;
@@ -761,14 +765,26 @@ static partial class GlobalFrontierLab
                 missingTerritoryCount = result.MissingTerritoryCount, missingTerritories = result.MissingTerritories,
                 invalidTerritoryCount = result.InvalidTerritoryCount, invalidTerritories = result.InvalidTerritories,
                 unassignedFaceCount = result.UnassignedFaceCount, excludedWaterFaceCount = result.ExcludedWaterFaceCount,
+                dangleCount = result.DangleCount, dangleLengthDegrees = result.DangleLength,
+                cutEdgeCount = result.CutEdgeCount, cutEdgeLengthDegrees = result.CutEdgeLength,
+                invalidRingCount = result.InvalidRingCount, invalidRingLengthDegrees = result.InvalidRingLength,
                 sourceAdjacencyCount = sourceAdjacencies.Count, reconstructedAdjacencyCount = rebuiltAdjacencies.Count,
                 changedAdjacencies = adjacencyChanges, fullUnionNodingFallback = result.FullUnionNodingFallback },
+            danglingLinework = result.Dangles?.Select(ToLineDiagnostic).ToArray(),
+            cutEdgeLinework = result.CutEdges?.Select(ToLineDiagnostic).ToArray(),
+            invalidRingLinework = result.InvalidRings?.Select(ToLineDiagnostic).ToArray(),
             affectedTerritories = details,
             elapsedMilliseconds = totalTimer.ElapsedMilliseconds
         };
         await File.WriteAllTextAsync(path, JsonSerializer.Serialize(audit, new JsonSerializerOptions { WriteIndented = true }));
         Console.WriteLine($"Source network audit completed: faces={result.FaceCount}, assigned={result.Territories.Count}/{territories.Count}, missing={result.MissingTerritoryCount}, invalid={result.InvalidTerritoryCount}, unassigned={result.UnassignedFaceCount}, adjacency changes={adjacencyChanges.Length}, elapsed={phase.Elapsed.TotalSeconds:F1}s; diagnostics saved to {path}.");
     }
+
+    private static object ToLineDiagnostic(Geometry line) => new
+    {
+        lengthDegrees = line.Length,
+        coordinates = line.Coordinates.Select(point => new[] { point.X, point.Y }).ToArray()
+    };
 
     private static List<TerritoryBorder> BuildTerritoryBorders(IReadOnlyDictionary<string, TerritorySource> territories)
     {
@@ -970,6 +986,9 @@ static partial class GlobalFrontierLab
     {
         var polygonizer = new Polygonizer();
         polygonizer.Add(NodeLinework(linework));
+        var dangles = polygonizer.GetDangles().Cast<Geometry>().ToArray();
+        var cutEdges = polygonizer.GetCutEdges().Cast<Geometry>().ToArray();
+        var invalidRings = polygonizer.GetInvalidRingLines().Cast<Geometry>().ToArray();
         var faces = polygonizer.GetPolygons().Cast<Geometry>()
             .Where(face => !face.IsEmpty && face.Area > 1e-14)
             .ToArray();
@@ -1033,7 +1052,12 @@ static partial class GlobalFrontierLab
         var invalid = output.Where(item => !item.Value.IsValid).Select(item => item.Key)
             .OrderBy(code => code, StringComparer.Ordinal).ToArray();
         return new PolygonizationResult(output, faces.Length, unassigned, excludedWater, missing, invalid,
-            fullUnionNodingFallback);
+            fullUnionNodingFallback, dangles.Length, dangles.Sum(line => line.Length),
+            cutEdges.Length, cutEdges.Sum(line => line.Length), invalidRings.Length,
+            invalidRings.Sum(line => line.Length),
+            dangles.OrderByDescending(line => line.Length).Take(100).ToArray(),
+            cutEdges.OrderByDescending(line => line.Length).Take(100).ToArray(),
+            invalidRings.OrderByDescending(line => line.Length).Take(100).ToArray());
     }
 
     private static string[] BuildTopologyValidationFailureReasons(bool globalSourceFallback,
