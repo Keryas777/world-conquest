@@ -32,7 +32,7 @@ static partial class GlobalFrontierLab
         ("adaptive", "Adaptatif · DP 6,5 km puis 3,8 km (C4.26)")
     };
 
-    public static async Task GenerateAsync(string outDir)
+    public static async Task GenerateAsync(string outDir, bool sourceNetworkOnly = false)
     {
         var graphPath = Path.Combine(outDir, "voronoi-graph.json");
         if (!File.Exists(graphPath))
@@ -291,7 +291,7 @@ static partial class GlobalFrontierLab
         Console.WriteLine($"Global frontier screening: cells={cells.Length}, territories={payload.source.territoryCount}, foreign edges={payload.source.foreignEdgeCount}, border pairs={pairs.Length}.");
         Console.WriteLine($"Screening result: {outputPath} ({new FileInfo(outputPath).Length:N0} bytes), {stopwatch.Elapsed.TotalSeconds:F1}s.");
 
-        await GenerateReconstructionAsync(outDir, cells, edges);
+        await GenerateReconstructionAsync(outDir, cells, edges, sourceNetworkOnly);
     }
 
     private sealed record SourceEndpointDisplacement(int EndpointCount, int WithinOneMeter,

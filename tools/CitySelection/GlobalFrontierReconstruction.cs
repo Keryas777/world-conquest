@@ -127,7 +127,8 @@ static partial class GlobalFrontierLab
             throw new InvalidOperationException("Reconstruction self-test failed: indexed line noding did not split crossing boundaries into four valid faces.");
     }
 
-    private static async Task GenerateReconstructionAsync(string outDir, Cell[] cells, Edge[] edges)
+    private static async Task GenerateReconstructionAsync(string outDir, Cell[] cells, Edge[] edges,
+        bool sourceNetworkOnly = false)
     {
         var timer = Stopwatch.StartNew();
         var phaseTimer = Stopwatch.StartNew();
@@ -146,6 +147,12 @@ static partial class GlobalFrontierLab
             }, StringComparer.Ordinal);
         Console.WriteLine($"Global reconstruction phase: canonical territory masks={territories.Count}, {phaseTimer.Elapsed.TotalSeconds:F1}s.");
         phaseTimer.Restart();
+
+        if (sourceNetworkOnly)
+        {
+            await GenerateSourceNetworkAuditAsync(outDir, cells, territories, timer);
+            return;
+        }
 
         var selectedCities = territories.ToDictionary(item => item.Key,
             item => item.Value.Cells.Select(cell => new City(cell.Id, cell.Name, cell.Country,
@@ -681,6 +688,84 @@ static partial class GlobalFrontierLab
         await File.WriteAllTextAsync(Path.Combine(outDir, "global-frontier-reconstruction-summary.json"),
             JsonSerializer.Serialize(summary, new JsonSerializerOptions { WriteIndented = true }));
         Console.WriteLine($"Global reconstruction completed: {territories.Count} territories, {cells.Length} city cells, missing direct cell-line edges={edgeDiagnostics.Length}, {timer.Elapsed.TotalMinutes:F1} min.");
+    }
+
+    private static async Task GenerateSourceNetworkAuditAsync(string outDir, Cell[] cells,
+        IReadOnlyDictionary<string, TerritorySource> territories, Stopwatch totalTimer)
+    {
+        var phase = Stopwatch.StartNew();
+        Console.WriteLine("Source network audit: constructing the exact shared-border and coastline network (no simplification). ");
+        var borders = BuildTerritoryBorders(territories);
+        var land = UnaryUnionOp.Union(territories.Values.Select(value => value.Geometry));
+        var coast = EnumerateLines(land.Boundary).Where(line => line.NumPoints >= 2).ToArray();
+        var lineworkComponentCount = borders.Sum(border => border.SourceLines.Length) + coast.Length;
+        Console.WriteLine($"Source network audit phase: masks={territories.Count}, shared pairs={borders.Count}, shared components={borders.Sum(border => border.SourceLines.Length)}, coast components={coast.Length}, {phase.Elapsed.TotalSeconds:F1}s.");
+
+        var path = Path.Combine(outDir, "global-frontier-source-network-audit.json");
+        var checkpoint = new
+        {
+            schema = "world-conquest.global-frontier-source-network-audit.v1",
+            status = "polygonization-running",
+            startedUtc = DateTime.UtcNow.ToString("O"),
+            method = "exact source territory masks; canonical shared borders plus coastline; no simplification",
+            source = new { cellCount = cells.Length, territoryCount = territories.Count, sharedBorderPairCount = borders.Count,
+                sharedBorderComponentCount = borders.Sum(border => border.SourceLines.Length), coastComponentCount = coast.Length,
+                lineworkComponentCount, sourceLandComponentCount = PolygonComponentCount(land), sourceLandHoleCount = PolygonHoleCount(land) },
+            phaseElapsedMilliseconds = phase.ElapsedMilliseconds
+        };
+        await File.WriteAllTextAsync(path, JsonSerializer.Serialize(checkpoint, new JsonSerializerOptions { WriteIndented = true }));
+        Console.WriteLine("Source network audit checkpoint saved before polygonization.");
+
+        var allSourceBorders = borders.Select(border => border.Key).ToHashSet(StringComparer.Ordinal);
+        var map = borders.ToDictionary(border => border.Key, border => border.SourceLines, StringComparer.Ordinal);
+        var result = BuildTerritoriesForMethod("source", borders, map, allSourceBorders, coast, territories,
+            allowFullUnionNodingFallback: false);
+        var sourceAdjacencies = borders.Select(border => border.Key).ToHashSet(StringComparer.Ordinal);
+        var rebuiltAdjacencies = GetTerritoryAdjacencies(result.Territories);
+        var adjacencyChanges = ChangedTerritoryAdjacencies(sourceAdjacencies, rebuiltAdjacencies);
+        var details = result.MissingTerritories.Concat(result.InvalidTerritories)
+            .Distinct(StringComparer.Ordinal).OrderBy(code => code, StringComparer.Ordinal)
+            .Select(code =>
+            {
+                var territory = territories[code];
+                var incident = borders.Where(border => border.A == code || border.B == code)
+                    .Select(border => border.Key).OrderBy(key => key, StringComparer.Ordinal).ToArray();
+                var overlap = result.Territories.TryGetValue(code, out var rebuilt)
+                    ? SphericalAreaKm2(SafeIntersection(rebuilt, territory.Geometry)) : 0;
+                return new
+                {
+                    territory = code,
+                    owner = territory.Owner,
+                    cellCount = territory.Cells.Length,
+                    sourceAreaKm2 = SphericalAreaKm2(territory.Geometry),
+                    reconstructedAreaKm2 = rebuilt is null ? 0 : SphericalAreaKm2(rebuilt),
+                    sourceOverlapKm2 = overlap,
+                    sourceBoundaryComponents = EnumerateLines(territory.Geometry.Boundary).Count(),
+                    incidentSharedBorderPairCount = incident.Length,
+                    incidentSharedBorders = incident,
+                    missing = result.MissingTerritories.Contains(code, StringComparer.Ordinal),
+                    invalid = result.InvalidTerritories.Contains(code, StringComparer.Ordinal)
+                };
+            }).ToArray();
+        var audit = new
+        {
+            schema = "world-conquest.global-frontier-source-network-audit.v1",
+            generatedUtc = DateTime.UtcNow.ToString("O"),
+            method = "exact source territory masks; canonical shared borders plus coastline; no simplification",
+            source = new { cellCount = cells.Length, territoryCount = territories.Count, sharedBorderPairCount = borders.Count,
+                sharedBorderComponentCount = borders.Sum(border => border.SourceLines.Length), coastComponentCount = coast.Length,
+                lineworkComponentCount, sourceLandComponentCount = PolygonComponentCount(land), sourceLandHoleCount = PolygonHoleCount(land) },
+            result = new { polygonizedFaceCount = result.FaceCount, assignedTerritoryCount = result.Territories.Count,
+                missingTerritoryCount = result.MissingTerritoryCount, missingTerritories = result.MissingTerritories,
+                invalidTerritoryCount = result.InvalidTerritoryCount, invalidTerritories = result.InvalidTerritories,
+                unassignedFaceCount = result.UnassignedFaceCount, excludedWaterFaceCount = result.ExcludedWaterFaceCount,
+                sourceAdjacencyCount = sourceAdjacencies.Count, reconstructedAdjacencyCount = rebuiltAdjacencies.Count,
+                changedAdjacencies = adjacencyChanges, fullUnionNodingFallback = result.FullUnionNodingFallback },
+            affectedTerritories = details,
+            elapsedMilliseconds = totalTimer.ElapsedMilliseconds
+        };
+        await File.WriteAllTextAsync(path, JsonSerializer.Serialize(audit, new JsonSerializerOptions { WriteIndented = true }));
+        Console.WriteLine($"Source network audit completed: faces={result.FaceCount}, assigned={result.Territories.Count}/{territories.Count}, missing={result.MissingTerritoryCount}, invalid={result.InvalidTerritoryCount}, unassigned={result.UnassignedFaceCount}, adjacency changes={adjacencyChanges.Length}, elapsed={phase.Elapsed.TotalSeconds:F1}s; diagnostics saved to {path}.");
     }
 
     private static List<TerritoryBorder> BuildTerritoryBorders(IReadOnlyDictionary<string, TerritorySource> territories)
