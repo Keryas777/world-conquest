@@ -1246,6 +1246,26 @@ static partial class GlobalFrontierLab
             emptyTerritoryMaskCount = territories.Count(item => item.Value.Geometry.IsEmpty),
             invalidTerritoryMaskCodes = territories.Values.Where(value => !value.Geometry.IsValid).Select(value => value.Code).ToArray(),
             invalidSourceCellCount = cells.Count(cell => cell.Geometry.IsEmpty || !cell.Geometry.IsValid),
+            invalidSourceCells = cells.Where(cell => cell.Geometry.IsEmpty || !cell.Geometry.IsValid)
+                .OrderBy(cell => cell.Id).Select(cell =>
+                {
+                    var validation = cell.Geometry.IsEmpty ? null : new IsValidOp(cell.Geometry).ValidationError;
+                    var coordinate = validation?.Coordinate;
+                    return new
+                    {
+                        id = cell.Id,
+                        name = cell.Name,
+                        territory = cell.Territory,
+                        owner = cell.Owner,
+                        country = cell.Country,
+                        empty = cell.Geometry.IsEmpty,
+                        invalid = !cell.Geometry.IsValid,
+                        geometryType = cell.Geometry.GeometryType,
+                        validityError = validation?.Message,
+                        validityErrorType = validation?.ErrorType.ToString(),
+                        validityErrorCoordinate = coordinate is null ? null : new[] { coordinate.X, coordinate.Y }
+                    };
+                }).ToArray(),
             territoryMaskComponents = territories.Values.Sum(value => PolygonComponentCount(value.Geometry)),
             territoryMaskInteriorRings = territories.Values.Sum(value => PolygonHoleCount(value.Geometry)),
             territoryMaskAreaSumKm2 = sourceMaskAreaSum,
@@ -1335,6 +1355,19 @@ static partial class GlobalFrontierLab
                     partialSourceCoverageFaces = polygonization.PartialSourceCoverageFaceCount,
                     ambiguousSourceOwnershipFaces = polygonization.AmbiguousSourceOwnershipFaceCount,
                     ambiguousSourceOwnershipTerritories = polygonization.AmbiguousSourceOwnershipTerritories,
+                    faceOwnershipIssueCount = polygonization.FaceOwnershipIssueCount,
+                    faceOwnershipIssueDetailsTruncated = polygonization.FaceOwnershipIssueCount > (polygonization.FaceOwnershipIssues?.Length ?? 0),
+                    faceOwnershipIssues = (polygonization.FaceOwnershipIssues ?? Array.Empty<FaceOwnershipIssue>()).Select(issue => new
+                    {
+                        faceIndex = issue.FaceIndex,
+                        kind = issue.Kind,
+                        areaDegrees2 = issue.AreaDegrees2,
+                        areaKm2 = issue.AreaKm2,
+                        centroidLongitude = issue.CentroidLongitude,
+                        centroidLatitude = issue.CentroidLatitude,
+                        fullyCoveringTerritories = issue.FullyCoveringTerritories,
+                        positiveOverlapTerritories = issue.PositiveOverlapTerritories
+                    }),
                     dangles = polygonization.DangleCount,
                     cutEdges = polygonization.CutEdgeCount,
                     invalidRings = polygonization.InvalidRingCount,
@@ -1426,6 +1459,19 @@ static partial class GlobalFrontierLab
                         partialSourceCoverageFaces = trial.Polygonization.PartialSourceCoverageFaceCount,
                         ambiguousSourceOwnershipFaces = trial.Polygonization.AmbiguousSourceOwnershipFaceCount,
                         ambiguousSourceOwnershipTerritories = trial.Polygonization.AmbiguousSourceOwnershipTerritories,
+                        faceOwnershipIssueCount = trial.Polygonization.FaceOwnershipIssueCount,
+                        faceOwnershipIssueDetailsTruncated = trial.Polygonization.FaceOwnershipIssueCount > (trial.Polygonization.FaceOwnershipIssues?.Length ?? 0),
+                        faceOwnershipIssues = (trial.Polygonization.FaceOwnershipIssues ?? Array.Empty<FaceOwnershipIssue>()).Select(issue => new
+                        {
+                            faceIndex = issue.FaceIndex,
+                            kind = issue.Kind,
+                            areaDegrees2 = issue.AreaDegrees2,
+                            areaKm2 = issue.AreaKm2,
+                            centroidLongitude = issue.CentroidLongitude,
+                            centroidLatitude = issue.CentroidLatitude,
+                            fullyCoveringTerritories = issue.FullyCoveringTerritories,
+                            positiveOverlapTerritories = issue.PositiveOverlapTerritories
+                        }),
                         dangleCount = trial.Polygonization.DangleCount,
                         dangleLengthDegrees = trial.Polygonization.DangleLength,
                         cutEdgeCount = trial.Polygonization.CutEdgeCount,
