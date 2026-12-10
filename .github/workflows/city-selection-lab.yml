@@ -99,7 +99,7 @@ jobs:
       - name: Run source network polygonization audit only
         if: steps.scope.outputs.global_only == 'true' && steps.scope.outputs.source_network_only == 'true'
         timeout-minutes: 25
-        run: dotnet run --project tools/CitySelection/CitySelection.csproj --configuration Release -- --global-frontier-source-network-only
+        run: dotnet run --project tools/CitySelection/CitySelection.csproj --configuration Release -- --global-frontier-source-network-targeted-only
       - name: Run full city-selection experiments
         if: steps.scope.outputs.c4_only != 'true' && steps.scope.outputs.frontier_only != 'true' && steps.scope.outputs.global_only != 'true'
         run: dotnet run --project tools/CitySelection/CitySelection.csproj --configuration Release
@@ -127,6 +127,7 @@ jobs:
           test -f data/generated/city-selection/global-frontier-results.json && cp data/generated/city-selection/global-frontier-results.json data/generated/global-frontier-preview/global-frontier-results.json || true
           test -f data/generated/city-selection/global-frontier-reconstruction-summary.json && cp data/generated/city-selection/global-frontier-reconstruction-summary.json data/generated/global-frontier-preview/global-frontier-reconstruction-summary.json || true
           test -f data/generated/city-selection/global-frontier-source-network-audit.json && cp data/generated/city-selection/global-frontier-source-network-audit.json data/generated/global-frontier-preview/global-frontier-source-network-audit.json || true
+          test -f data/generated/city-selection/global-frontier-source-network-targeted-audit.json && cp data/generated/city-selection/global-frontier-source-network-targeted-audit.json data/generated/global-frontier-preview/global-frontier-source-network-targeted-audit.json || true
           cp data/generated/city-selection/global-frontier-reconstruction-*.geojson data/generated/global-frontier-preview/ 2>/dev/null || true
       - name: Test global viewer on Playwright WebKit mobile
         if: success() && github.event_name == 'pull_request' && steps.scope.outputs.global_only == 'true' && steps.scope.outputs.source_network_only != 'true'

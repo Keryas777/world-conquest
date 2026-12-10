@@ -26,13 +26,19 @@ static partial class GlobalFrontierLab
     private sealed record TerritoryBorder(string Key, string A, string B, string OwnerA, string OwnerB,
         LineString[] SourceLines);
     private sealed record TerritoryOverlap(string A, string B, double AreaKm2);
+    private sealed record NodedSegmentDiagnostics(int AtomicSegmentCount, int DistinctAtomicSegmentCount,
+        int DuplicateSegmentOccurrenceCount, int DuplicateSegmentGroupCount, bool GeometryValid);
+    private sealed record CanonicalNodedNetwork(Geometry Geometry, NodedSegmentDiagnostics Diagnostics);
     private sealed record PolygonizationResult(Dictionary<string, Geometry> Territories,
         int FaceCount, int UnassignedFaceCount, int ExcludedWaterFaceCount,
         string[] MissingTerritories, string[] InvalidTerritories, bool FullUnionNodingFallback = false,
         int DangleCount = 0, double DangleLength = 0,
         int CutEdgeCount = 0, double CutEdgeLength = 0,
         int InvalidRingCount = 0, double InvalidRingLength = 0,
-        Geometry[]? Dangles = null, Geometry[]? CutEdges = null, Geometry[]? InvalidRings = null)
+        Geometry[]? Dangles = null, Geometry[]? CutEdges = null, Geometry[]? InvalidRings = null,
+        int MultiSourceFaceCount = 0, double MultiSourceFaceAreaDegrees2 = 0,
+        int PartialSourceCoverageFaceCount = 0, long FaceExtractionMilliseconds = 0,
+        long AttributionMilliseconds = 0, long OutputValidationMilliseconds = 0)
     {
         public int MissingTerritoryCount => MissingTerritories.Length;
         public int InvalidTerritoryCount => InvalidTerritories.Length;
@@ -129,6 +135,83 @@ static partial class GlobalFrontierLab
         crossingPolygonizer.Add(nodedCrossing);
         if (crossingPolygonizer.GetPolygons().Count != 4)
             throw new InvalidOperationException("Reconstruction self-test failed: indexed line noding did not split crossing boundaries into four valid faces.");
+
+        var pairedMasks = CreateTestTerritories(("AA", Rect(0, 0, 2, 2)), ("BB", Rect(2, 0, 4, 2)));
+        var pairedNoded = NodeLinework(CreateSourceContourLinework(pairedMasks));
+        var pairedDuplicates = DiagnoseNodedSegments(pairedNoded);
+        if (pairedDuplicates.DuplicateSegmentOccurrenceCount == 0)
+            throw new InvalidOperationException("Reconstruction self-test failed: reversed duplicate segments on a shared border were not detected after noding.");
+        var pairedDissolved = UnaryUnionOp.Union(pairedNoded);
+        if (DiagnoseNodedSegments(NodeLinework(pairedDissolved)).DuplicateSegmentOccurrenceCount != 0)
+            throw new InvalidOperationException("Reconstruction self-test failed: NetTopologySuite unary union did not dissolve reversed duplicate shared-border segments.");
+        var pairedExplicit = PolygonizeNodedTerritoryLinework(DeduplicateNodedSegments(pairedNoded).Geometry, pairedMasks, false);
+        var pairedUnion = PolygonizeNodedTerritoryLinework(pairedDissolved, pairedMasks, false);
+        if (pairedExplicit.MissingTerritoryCount != 0 || pairedUnion.MissingTerritoryCount != 0 ||
+            pairedMasks.Keys.Any(code => !pairedExplicit.Territories[code].EqualsTopologically(pairedUnion.Territories[code])))
+            throw new InvalidOperationException("Reconstruction self-test failed: explicit direction-independent deduplication and NTS dissolution changed the two-territory reconstruction.");
+
+        var partialOverlap = CreateTestTerritories(("AA", Rect(0, 0, 2, 2)), ("BB", Rect(2, 1, 4, 3)));
+        var partialNoded = NodeLinework(CreateSourceContourLinework(partialOverlap));
+        if (DiagnoseNodedSegments(partialNoded).DuplicateSegmentOccurrenceCount == 0 ||
+            PolygonizeNodedTerritoryLinework(DeduplicateNodedSegments(partialNoded).Geometry, partialOverlap, false).MissingTerritoryCount != 0)
+            throw new InvalidOperationException("Reconstruction self-test failed: a partial shared-border overlap was not split, deduplicated and reconstructed.");
+
+        var tripleJunction = CreateTestTerritories(("AA", Rect(0, 0, 1, 1)),
+            ("BB", Rect(1, 0, 2, 1)), ("CC", Rect(0, 1, 2, 2)));
+        AssertSourceContourReconstruction("three-territory T-junction", tripleJunction, 3, 3);
+
+        var outer = Factory.CreateLinearRing(new[] { new Coordinate(0, 0), new Coordinate(4, 0),
+            new Coordinate(4, 4), new Coordinate(0, 4), new Coordinate(0, 0) });
+        var inner = Factory.CreateLinearRing(new[] { new Coordinate(1, 1), new Coordinate(1, 2),
+            new Coordinate(2, 2), new Coordinate(2, 1), new Coordinate(1, 1) });
+        var enclaveMasks = CreateTestTerritories(("AA", Factory.CreatePolygon(outer, new[] { inner })),
+            ("BB", Rect(1, 1, 2, 2)));
+        AssertSourceContourReconstruction("enclave and interior ring", enclaveMasks, 2, 1);
+
+        var archipelago = Factory.CreateMultiPolygon(new[] { Rect(0, 0, 1, 1), Rect(5, 0, 6, 1) });
+        var archipelagoMasks = CreateTestTerritories(("AA", archipelago), ("BB", Rect(1, 0, 2, 1)));
+        var archipelagoRebuilt = AssertSourceContourReconstruction("multipolygon archipelago", archipelagoMasks, 2, 1);
+        if (PolygonComponentCount(archipelagoRebuilt.Territories["AA"]) != 2)
+            throw new InvalidOperationException("Reconstruction self-test failed: a multipolygon island component disappeared.");
+
+        var datelineTerritory = Factory.CreateMultiPolygon(new[] { Rect(179, 0, 180, 1), Rect(-180, 0, -179, 1) });
+        var datelineMasks = CreateTestTerritories(("AA", datelineTerritory),
+            ("BB", Rect(178, 0, 179, 1)), ("CC", Rect(-179, 0, -178, 1)));
+        var datelineRebuilt = AssertSourceContourReconstruction("split antimeridian components", datelineMasks, 3, 2);
+        if (PolygonComponentCount(datelineRebuilt.Territories["AA"]) != 2)
+            throw new InvalidOperationException("Reconstruction self-test failed: split antimeridian components were joined or lost.");
+
+        var coastBorders = BuildTerritoryBorders(pairedMasks);
+        var coastLines = EnumerateLines(UnaryUnionOp.Union(pairedMasks.Values.Select(item => item.Geometry)).Boundary).ToArray();
+        var joinedCoast = NodeCoastlinesAtBorderEndpoints(coastLines, coastBorders);
+        var borderEndpoints = coastBorders.SelectMany(border => border.SourceLines)
+            .SelectMany(line => new[] { line.GetCoordinateN(0), line.GetCoordinateN(line.NumPoints - 1) }).ToArray();
+        if (borderEndpoints.Any(endpoint => !joinedCoast.SelectMany(line => line.Coordinates)
+                .Any(coordinate => coordinate.Distance(endpoint) <= 1e-12)))
+            throw new InvalidOperationException("Reconstruction self-test failed: shared land-border endpoints did not connect to coastline vertices.");
+    }
+
+    private static Dictionary<string, TerritorySource> CreateTestTerritories(params (string Code, Geometry Geometry)[] items) =>
+        items.ToDictionary(item => item.Code, item => new TerritorySource(item.Code, item.Code,
+            Array.Empty<Cell>(), item.Geometry), StringComparer.Ordinal);
+
+    private static Geometry CreateSourceContourLinework(IReadOnlyDictionary<string, TerritorySource> source) =>
+        Factory.CreateGeometryCollection(source.Values.SelectMany(item => EnumerateLines(item.Geometry.Boundary))
+            .Where(line => !line.IsEmpty && line.NumPoints >= 2).Cast<Geometry>().ToArray());
+
+    private static PolygonizationResult AssertSourceContourReconstruction(string label,
+        IReadOnlyDictionary<string, TerritorySource> source, int expectedTerritoryCount, int expectedAdjacencyCount)
+    {
+        var linework = CreateSourceContourLinework(source);
+        var noded = NodeLinework(linework);
+        var explicitNetwork = DeduplicateNodedSegments(noded);
+        var rebuilt = PolygonizeNodedTerritoryLinework(explicitNetwork.Geometry, source, false);
+        if (!explicitNetwork.Diagnostics.GeometryValid || rebuilt.Territories.Count != expectedTerritoryCount ||
+            rebuilt.MissingTerritoryCount != 0 || rebuilt.InvalidTerritoryCount != 0 || rebuilt.UnassignedFaceCount != 0 ||
+            rebuilt.Territories.Any(item => !item.Value.IsValid || !item.Value.EqualsTopologically(source[item.Key].Geometry)) ||
+            GetTerritoryAdjacencies(rebuilt.Territories).Count != expectedAdjacencyCount)
+            throw new InvalidOperationException($"Reconstruction self-test failed: {label} did not preserve source masks, validity, and expected adjacencies.");
+        return rebuilt;
     }
 
     private static async Task GenerateReconstructionAsync(string outDir, Cell[] cells, Edge[] edges,
@@ -154,7 +237,7 @@ static partial class GlobalFrontierLab
 
         if (sourceNetworkOnly)
         {
-            await GenerateSourceNetworkAuditAsync(outDir, cells, territories, timer);
+            await GenerateSourceNetworkAuditAsync(outDir, cells, territories, timer, sourceNetworkTargetedOnly);
             return;
         }
 
@@ -695,8 +778,14 @@ static partial class GlobalFrontierLab
     }
 
     private static async Task GenerateSourceNetworkAuditAsync(string outDir, Cell[] cells,
-        IReadOnlyDictionary<string, TerritorySource> territories, Stopwatch totalTimer)
+        IReadOnlyDictionary<string, TerritorySource> territories, Stopwatch totalTimer,
+        bool targetedOnly)
     {
+        if (targetedOnly)
+        {
+            await GenerateTargetedSourceNetworkAuditAsync(outDir, cells, territories, totalTimer);
+            return;
+        }
         var phase = Stopwatch.StartNew();
         Console.WriteLine("Source network audit: constructing the exact shared-border and coastline network (no simplification). ");
         var borders = BuildTerritoryBorders(territories);
@@ -782,6 +871,287 @@ static partial class GlobalFrontierLab
         };
         await File.WriteAllTextAsync(path, JsonSerializer.Serialize(audit, new JsonSerializerOptions { WriteIndented = true }));
         Console.WriteLine($"Source network audit completed: faces={result.FaceCount}, assigned={result.Territories.Count}/{territories.Count}, missing={result.MissingTerritoryCount}, invalid={result.InvalidTerritoryCount}, unassigned={result.UnassignedFaceCount}, adjacency changes={adjacencyChanges.Length}, elapsed={phase.Elapsed.TotalSeconds:F1}s; diagnostics saved to {path}.");
+    }
+
+    private sealed record SourceNetworkTrial(string Name, NodedSegmentDiagnostics Noding,
+        PolygonizationResult Polygonization, string[] ChangedAdjacencies, long PolygonizationMilliseconds);
+
+    private static async Task GenerateTargetedSourceNetworkAuditAsync(string outDir, Cell[] cells,
+        IReadOnlyDictionary<string, TerritorySource> territories, Stopwatch totalTimer)
+    {
+        var targetSets = new (string Name, string[] Codes)[]
+        {
+            ("western-europe", new[] { "AD", "BE", "CH", "DE", "ES", "FR", "LU", "NL", "PT" }),
+            ("balkans-central-europe", new[] { "AL", "AT", "BA", "BG", "HR", "HU", "IT", "ME", "MK", "RO", "RS", "SI", "SK", "XK" }),
+            ("central-east-africa", new[] { "CF", "CD", "CG", "CM", "GA", "GQ", "KE", "NG", "RW", "SS", "TD", "TZ", "UG" }),
+            ("south-america", new[] { "AR", "BO", "BR", "CL", "PY", "UY" })
+        };
+        var priorMissing = new HashSet<string>(new[]
+        {
+            "AD", "AF", "AL", "AT", "BA", "BE", "BF", "BG", "BO", "BT", "BY", "CF", "CG", "CM", "CZ", "DJ", "DZ", "EH", "ET", "GE", "GF", "GH", "GM", "HU", "IQ", "KG", "LA", "LB", "LI", "LR", "LS", "LU", "LV", "MA", "MD", "ME", "MK", "ML", "MN", "NA", "NE", "NP", "PL", "PS", "PY", "RO", "RS", "RW", "SH", "SI", "SK", "SN", "SO", "SS", "SZ", "TD", "TG", "UG", "UY", "XK", "ZW"
+        }, StringComparer.Ordinal);
+        var results = new List<object>();
+        object? activeDiagnostics = null;
+        var path = Path.Combine(outDir, "global-frontier-source-network-targeted-audit.json");
+        var sourceMaskUnion = UnaryUnionOp.Union(territories.Values.Select(value => value.Geometry));
+        var sourceCellUnion = UnaryUnionOp.Union(cells.Select(cell => cell.Geometry));
+        var sourceMaskOverlapPairs = BuildTerritoryOverlapDiagnostics(territories.ToDictionary(item => item.Key,
+            item => item.Value.Geometry, StringComparer.Ordinal));
+        var sourceMaskAreaSum = territories.Values.Sum(value => SphericalAreaKm2(value.Geometry));
+        var sourceMaskCoverage = new
+        {
+            territoryMaskCount = territories.Count,
+            emptyTerritoryMaskCount = territories.Count(item => item.Value.Geometry.IsEmpty),
+            invalidTerritoryMaskCodes = territories.Values.Where(value => !value.Geometry.IsValid).Select(value => value.Code).ToArray(),
+            territoryMaskComponents = territories.Values.Sum(value => PolygonComponentCount(value.Geometry)),
+            territoryMaskInteriorRings = territories.Values.Sum(value => PolygonHoleCount(value.Geometry)),
+            territoryMaskAreaSumKm2 = sourceMaskAreaSum,
+            territoryMaskUnionAreaKm2 = SphericalAreaKm2(sourceMaskUnion),
+            territoryMaskOverlapAreaSumKm2 = Math.Max(0, sourceMaskAreaSum - SphericalAreaKm2(sourceMaskUnion)),
+            territoryMaskOverlapPairCount = sourceMaskOverlapPairs.Length,
+            largestTerritoryMaskOverlaps = sourceMaskOverlapPairs.Take(100),
+            territoryMaskUnionComponents = PolygonComponentCount(sourceMaskUnion),
+            territoryMaskUnionInteriorRings = PolygonHoleCount(sourceMaskUnion),
+            sourceCellUnionComponents = PolygonComponentCount(sourceCellUnion),
+            sourceCellUnionInteriorRings = PolygonHoleCount(sourceCellUnion),
+            territoryMaskVsSourceCellUnionSymmetricDifferenceKm2 = SphericalAreaKm2(SafeDifference(sourceMaskUnion, sourceCellUnion)) +
+                SphericalAreaKm2(SafeDifference(sourceCellUnion, sourceMaskUnion)),
+            gapReference = "The published cell union is the independent geometric reference available inside this repository; no external global land mask is used to classify source-mask gaps."
+        };
+
+        async Task Save(string status, string? activeCase = null)
+        {
+            var snapshot = new
+            {
+                schema = "world-conquest.global-frontier-source-network-targeted-audit.v1",
+                status,
+                generatedUtc = DateTime.UtcNow.ToString("O"),
+                activeCase,
+                activeDiagnostics,
+                sourceMaskCoverage,
+                priorWorldMissingTerritoryTargets = priorMissing.OrderBy(code => code, StringComparer.Ordinal).ToArray(),
+                completedCases = results,
+                elapsedMilliseconds = totalTimer.ElapsedMilliseconds,
+                processPeakWorkingSetBytes = Process.GetCurrentProcess().PeakWorkingSet64
+            };
+            await File.WriteAllTextAsync(path, JsonSerializer.Serialize(snapshot, new JsonSerializerOptions { WriteIndented = true }));
+        }
+
+        await Save("targeted-cases-running");
+        foreach (var targetSet in targetSets)
+        {
+            var caseTimer = Stopwatch.StartNew();
+            var selected = targetSet.Codes.Where(territories.ContainsKey).Distinct(StringComparer.Ordinal)
+                .OrderBy(code => code, StringComparer.Ordinal)
+                .ToDictionary(code => code, code => territories[code], StringComparer.Ordinal);
+            if (selected.Count == 0) continue;
+            Console.WriteLine($"Source network targeted case {targetSet.Name}: masks={selected.Count}, previously missing={selected.Keys.Count(priorMissing.Contains)}.");
+            await Save("case-running", targetSet.Name);
+
+            var phase = Stopwatch.StartNew();
+            var borders = BuildTerritoryBorders(selected);
+            var land = UnaryUnionOp.Union(selected.Values.Select(value => value.Geometry));
+            var coast = EnumerateLines(land.Boundary).Where(line => line.NumPoints >= 2).ToArray();
+            var currentLines = BuildUnmodifiedSharedBorderAndCoastLinework(borders, coast);
+            var expectedAdjacencies = borders.Select(border => border.Key).ToHashSet(StringComparer.Ordinal);
+            var overlapPairs = BuildTerritoryOverlapDiagnostics(selected.ToDictionary(item => item.Key,
+                item => item.Value.Geometry, StringComparer.Ordinal));
+            var sourceAreaSum = selected.Values.Sum(value => SphericalAreaKm2(value.Geometry));
+            var landArea = SphericalAreaKm2(land);
+            var constructionMs = phase.ElapsedMilliseconds;
+            Console.WriteLine($"Source network targeted case {targetSet.Name}: current linework={currentLines.NumGeometries}, border pairs={borders.Count}, coast components={coast.Length}, source overlaps={overlapPairs.Length}, mask construction={constructionMs}ms.");
+
+            phase.Restart();
+            var currentNoded = NodeLinework(currentLines);
+            var currentNoding = DiagnoseNodedSegments(currentNoded);
+            var currentNodingMs = phase.ElapsedMilliseconds;
+            Console.WriteLine($"Source network targeted case {targetSet.Name}: current noding={currentNodingMs}ms, atomic segments={currentNoding.AtomicSegmentCount}, duplicate occurrences={currentNoding.DuplicateSegmentOccurrenceCount}.");
+            activeDiagnostics = new
+            {
+                stage = "current-noded",
+                caseName = targetSet.Name,
+                maskCount = selected.Count,
+                currentLineworkComponents = currentLines.NumGeometries,
+                borderPairCount = borders.Count,
+                coastComponents = coast.Length,
+                currentNodingMilliseconds = currentNodingMs,
+                currentNoding
+            };
+            await Save("current-noded", targetSet.Name);
+
+            SourceNetworkTrial Trial(string name, Geometry network, NodedSegmentDiagnostics noding)
+            {
+                var timer = Stopwatch.StartNew();
+                var polygonization = PolygonizeNodedTerritoryLinework(network, selected, false);
+                var adjacencies = GetTerritoryAdjacencies(polygonization.Territories);
+                var changed = ChangedTerritoryAdjacencies(expectedAdjacencies, adjacencies);
+                Console.WriteLine($"Source network targeted case {targetSet.Name}/{name}: faces={polygonization.FaceCount}, assigned={polygonization.Territories.Count}/{selected.Count}, missing={polygonization.MissingTerritoryCount}, invalid={polygonization.InvalidTerritoryCount}, dangles={polygonization.DangleCount}, cut={polygonization.CutEdgeCount}, invalid rings={polygonization.InvalidRingCount}, changed adjacencies={changed.Length}, polygonization={timer.ElapsedMilliseconds}ms.");
+                activeDiagnostics = new
+                {
+                    stage = "network-polygonized",
+                    caseName = targetSet.Name,
+                    method = name,
+                    noding,
+                    polygonizationMilliseconds = timer.ElapsedMilliseconds,
+                    faces = polygonization.FaceCount,
+                    assignedTerritories = polygonization.Territories.Count,
+                    missingTerritories = polygonization.MissingTerritories,
+                    invalidTerritories = polygonization.InvalidTerritories,
+                    unassignedFaces = polygonization.UnassignedFaceCount,
+                    multiSourceCoverageFaces = polygonization.MultiSourceFaceCount,
+                    partialSourceCoverageFaces = polygonization.PartialSourceCoverageFaceCount,
+                    dangles = polygonization.DangleCount,
+                    cutEdges = polygonization.CutEdgeCount,
+                    invalidRings = polygonization.InvalidRingCount,
+                    changedAdjacencies = changed
+                };
+                return new SourceNetworkTrial(name, noding, polygonization, changed, timer.ElapsedMilliseconds);
+            }
+
+            var currentTrial = Trial("current-network", currentNoded, currentNoding);
+            await Save("current-polygonized", targetSet.Name);
+
+            var explicitlyDeduplicated = DeduplicateNodedSegments(currentNoded);
+            var deduplicatedTrial = Trial("current-network-explicit-dedup", explicitlyDeduplicated.Geometry, explicitlyDeduplicated.Diagnostics);
+            await Save("current-network-deduplicated", targetSet.Name);
+
+            phase.Restart();
+            activeDiagnostics = new { stage = "current-network-unary-union-running", caseName = targetSet.Name,
+                inputAtomicSegments = currentNoding.AtomicSegmentCount, currentNoding.DuplicateSegmentOccurrenceCount };
+            await Save("current-network-unary-union-running", targetSet.Name);
+            var currentUnion = UnaryUnionOp.Union(currentNoded);
+            var unionNoding = DiagnoseNodedSegments(currentUnion);
+            var unionMs = phase.ElapsedMilliseconds;
+            var dissolvedTrial = Trial("current-network-nts-unary-union", currentUnion, unionNoding);
+            await Save("current-network-dissolved", targetSet.Name);
+
+            phase.Restart();
+            activeDiagnostics = new { stage = "full-contour-noding-running", caseName = targetSet.Name,
+                territoryCount = selected.Count };
+            await Save("full-contour-noding-running", targetSet.Name);
+            var contours = CreateSourceContourLinework(selected);
+            var contourNoded = NodeLinework(contours);
+            var contourNoding = DiagnoseNodedSegments(contourNoded);
+            var contourNodingMs = phase.ElapsedMilliseconds;
+            Console.WriteLine($"Source network targeted case {targetSet.Name}: full-contour noding={contourNodingMs}ms, ring components={contours.NumGeometries}, atomic segments={contourNoding.AtomicSegmentCount}, duplicate occurrences={contourNoding.DuplicateSegmentOccurrenceCount}.");
+            activeDiagnostics = new { stage = "full-contour-unary-union-running", caseName = targetSet.Name,
+                ringComponents = contours.NumGeometries, contourNodingMilliseconds = contourNodingMs, contourNoding };
+            await Save("full-contour-unary-union-running", targetSet.Name);
+            var contourUnion = UnaryUnionOp.Union(contourNoded);
+            var contourUnionMs = phase.ElapsedMilliseconds - contourNodingMs;
+            var contourUnionStats = DiagnoseNodedSegments(contourUnion);
+            var contourTrial = Trial("full-source-contours-nts-unary-union", contourUnion, contourUnionStats);
+            await Save("full-source-contours-polygonized", targetSet.Name);
+
+            var trials = new[] { currentTrial, deduplicatedTrial, dissolvedTrial, contourTrial };
+            var trialReports = trials.Select(trial =>
+            {
+                var reconstruction = trial.Polygonization.Territories;
+                var territoryComparison = selected.Values.OrderBy(value => value.Code, StringComparer.Ordinal).Select(source =>
+                {
+                    reconstruction.TryGetValue(source.Code, out var output);
+                    var sourceArea = SphericalAreaKm2(source.Geometry);
+                    var rebuiltArea = output is null ? 0 : SphericalAreaKm2(output);
+                    var intersectionArea = output is null ? 0 : SphericalAreaKm2(SafeIntersection(source.Geometry, output));
+                    var gainedArea = output is null ? 0 : SphericalAreaKm2(SafeDifference(output, source.Geometry));
+                    var lostArea = output is null ? sourceArea : SphericalAreaKm2(SafeDifference(source.Geometry, output));
+                    return new
+                    {
+                        territory = source.Code,
+                        wasMissingInWorldBaseline = priorMissing.Contains(source.Code),
+                        sourceAreaKm2 = sourceArea,
+                        reconstructedAreaKm2 = rebuiltArea,
+                        intersectionAreaKm2 = intersectionArea,
+                        gainedAreaKm2 = gainedArea,
+                        lostAreaKm2 = lostArea,
+                        topologicallyEqual = output?.EqualsTopologically(source.Geometry) ?? false,
+                        sourceComponents = PolygonComponentCount(source.Geometry),
+                        reconstructedComponents = output is null ? 0 : PolygonComponentCount(output),
+                        sourceHoles = PolygonHoleCount(source.Geometry),
+                        reconstructedHoles = output is null ? 0 : PolygonHoleCount(output),
+                        valid = output?.IsValid ?? false
+                    };
+                }).ToArray();
+                return (object)new
+                {
+                    method = trial.Name,
+                    noding = trial.Noding,
+                    polygonization = new
+                    {
+                        faceCount = trial.Polygonization.FaceCount,
+                        assignedTerritories = trial.Polygonization.Territories.Count,
+                        missingTerritories = trial.Polygonization.MissingTerritories,
+                        invalidTerritories = trial.Polygonization.InvalidTerritories,
+                        unassignedFaces = trial.Polygonization.UnassignedFaceCount,
+                        excludedWaterFaces = trial.Polygonization.ExcludedWaterFaceCount,
+                        multiSourceCoverageFaces = trial.Polygonization.MultiSourceFaceCount,
+                        multiSourceCoverageAreaDegrees2 = trial.Polygonization.MultiSourceFaceAreaDegrees2,
+                        partialSourceCoverageFaces = trial.Polygonization.PartialSourceCoverageFaceCount,
+                        dangleCount = trial.Polygonization.DangleCount,
+                        dangleLengthDegrees = trial.Polygonization.DangleLength,
+                        cutEdgeCount = trial.Polygonization.CutEdgeCount,
+                        cutEdgeLengthDegrees = trial.Polygonization.CutEdgeLength,
+                        invalidRingCount = trial.Polygonization.InvalidRingCount,
+                        invalidRingLengthDegrees = trial.Polygonization.InvalidRingLength,
+                        faceExtractionMilliseconds = trial.Polygonization.FaceExtractionMilliseconds,
+                        attributionMilliseconds = trial.Polygonization.AttributionMilliseconds,
+                        outputValidationMilliseconds = trial.Polygonization.OutputValidationMilliseconds,
+                        sourceAdjacencyCount = expectedAdjacencies.Count,
+                        reconstructedAdjacencyCount = GetTerritoryAdjacencies(trial.Polygonization.Territories).Count,
+                        changedAdjacencies = trial.ChangedAdjacencies,
+                        polygonizationMilliseconds = trial.PolygonizationMilliseconds,
+                        territories = territoryComparison
+                    }
+                };
+            }).ToArray();
+
+            results.Add(new
+            {
+                caseName = targetSet.Name,
+                territoryCodes = selected.Keys.ToArray(),
+                priorWorldMissingTerritoriesIncluded = selected.Keys.Where(priorMissing.Contains).ToArray(),
+                source = new
+                {
+                    territoryCount = selected.Count,
+                    sourceLandComponents = PolygonComponentCount(land),
+                    sourceLandHoles = PolygonHoleCount(land),
+                    summedMaskAreaKm2 = sourceAreaSum,
+                    unionLandAreaKm2 = landArea,
+                    pairwiseOverlapPairCount = overlapPairs.Length,
+                    largestPairwiseOverlaps = overlapPairs.Take(20),
+                    sourceAdjacencyCount = expectedAdjacencies.Count,
+                    sourceAdjacencies = expectedAdjacencies.OrderBy(value => value, StringComparer.Ordinal).ToArray(),
+                    currentLineworkComponents = currentLines.NumGeometries,
+                    currentBorderComponents = borders.Sum(border => border.SourceLines.Length),
+                    coastComponents = coast.Length
+                },
+                timings = new
+                {
+                    maskAndNetworkConstructionMilliseconds = constructionMs,
+                    currentNetworkNodingMilliseconds = currentNodingMs,
+                    currentNetworkUnaryUnionMilliseconds = unionMs,
+                    fullContourNodingMilliseconds = contourNodingMs,
+                    fullContourUnaryUnionMilliseconds = contourUnionMs,
+                    caseElapsedMilliseconds = caseTimer.ElapsedMilliseconds
+                },
+                trials = trialReports
+            });
+            Console.WriteLine($"Source network targeted case {targetSet.Name} complete: elapsed={caseTimer.Elapsed.TotalSeconds:F1}s; diagnostics checkpointed.");
+            await Save("case-complete");
+        }
+
+        await Save("completed");
+        Console.WriteLine($"Targeted source network experiments complete: cases={results.Count}, elapsed={totalTimer.Elapsed.TotalSeconds:F1}s, diagnostics saved to {path}.");
+    }
+
+    private static Geometry BuildUnmodifiedSharedBorderAndCoastLinework(IReadOnlyList<TerritoryBorder> borders,
+        IReadOnlyList<LineString> coast)
+    {
+        var nodedCoast = NodeCoastlinesAtBorderEndpoints(coast, borders);
+        var linework = new List<Geometry>(nodedCoast.Length + borders.Sum(border => border.SourceLines.Length));
+        linework.AddRange(nodedCoast);
+        linework.AddRange(borders.SelectMany(border => border.SourceLines).Select(line => (Geometry)line.Copy()));
+        return Factory.CreateGeometryCollection(linework.ToArray());
     }
 
     private sealed record BorderEndpointGap(string Border, int ComponentIndex, double X, double Y,
@@ -1050,22 +1420,63 @@ static partial class GlobalFrontierLab
         IReadOnlyDictionary<string, TerritorySource> source,
         bool fullUnionNodingFallback)
     {
+        var timer = Stopwatch.StartNew();
+        Console.WriteLine($"Network polygonization: robust noding started; input components={linework.NumGeometries}.");
+        var noded = NodeLinework(linework);
+        Console.WriteLine($"Network polygonization: robust noding completed; output components={noded.NumGeometries}, elapsed={timer.ElapsedMilliseconds}ms.");
+        return PolygonizeNodedTerritoryLinework(noded, source, fullUnionNodingFallback);
+    }
+
+    private static PolygonizationResult PolygonizeNodedTerritoryLinework(Geometry nodedLinework,
+        IReadOnlyDictionary<string, TerritorySource> source,
+        bool fullUnionNodingFallback)
+    {
+        var faceTimer = Stopwatch.StartNew();
+        Console.WriteLine($"Network polygonization: face extraction started; masks={source.Count}, noded line components={nodedLinework.NumGeometries}.");
         var polygonizer = new Polygonizer();
-        polygonizer.Add(NodeLinework(linework));
+        polygonizer.Add(nodedLinework);
         var dangles = polygonizer.GetDangles().Cast<Geometry>().ToArray();
         var cutEdges = polygonizer.GetCutEdges().Cast<Geometry>().ToArray();
         var invalidRings = polygonizer.GetInvalidRingLines().Cast<Geometry>().ToArray();
         var faces = polygonizer.GetPolygons().Cast<Geometry>()
             .Where(face => !face.IsEmpty && face.Area > 1e-14)
             .ToArray();
+        var faceExtractionMilliseconds = faceTimer.ElapsedMilliseconds;
+        Console.WriteLine($"Network polygonization: face extraction completed; faces={faces.Length}, dangles={dangles.Length}, cut edges={cutEdges.Length}, invalid rings={invalidRings.Length}, elapsed={faceExtractionMilliseconds}ms.");
+        var attributionTimer = Stopwatch.StartNew();
         var territoryIndex = new STRtree<string>();
         foreach (var item in source.Values) territoryIndex.Insert(item.Geometry.EnvelopeInternal, item.Code);
         territoryIndex.Build();
         var assigned = source.Keys.ToDictionary(key => key, _ => new List<Geometry>(), StringComparer.Ordinal);
         var unassigned = 0;
         var excludedWater = 0;
-        foreach (var face in faces)
+        var multiSourceFaceCount = 0;
+        var multiSourceFaceArea = 0.0;
+        var partialSourceCoverageFaceCount = 0;
+        for (var faceIndex = 0; faceIndex < faces.Length; faceIndex++)
         {
+            if (faceIndex > 0 && faceIndex % 500 == 0)
+                Console.WriteLine($"Network polygonization: attributing face {faceIndex}/{faces.Length}; elapsed={attributionTimer.ElapsedMilliseconds}ms.");
+            var face = faces[faceIndex];
+            var faceMaskCandidates = territoryIndex.Query(face.EnvelopeInternal).Distinct(StringComparer.Ordinal).ToArray();
+            var positiveSourceOverlaps = 0;
+            var fullyCoveredByAnySource = false;
+            foreach (var code in faceMaskCandidates)
+            {
+                try
+                {
+                    if (source[code].Geometry.Covers(face)) fullyCoveredByAnySource = true;
+                    if (face.Intersection(source[code].Geometry).Area > 1e-14) positiveSourceOverlaps++;
+                }
+                catch { }
+            }
+            if (positiveSourceOverlaps > 1)
+            {
+                multiSourceFaceCount++;
+                multiSourceFaceArea += face.Area;
+            }
+            if (!fullyCoveredByAnySource && positiveSourceOverlaps > 0) partialSourceCoverageFaceCount++;
+
             var point = face.InteriorPoint;
             var candidates = territoryIndex.Query(point.EnvelopeInternal)
                 .Where(code => source[code].Geometry.Covers(point))
@@ -1102,10 +1513,15 @@ static partial class GlobalFrontierLab
                 .First();
             assigned[target].Add(face);
         }
+        var attributionMilliseconds = attributionTimer.ElapsedMilliseconds;
+        Console.WriteLine($"Network polygonization: face attribution completed; multi-source={multiSourceFaceCount}, partial coverage={partialSourceCoverageFaceCount}, unassigned={unassigned}, elapsed={attributionMilliseconds}ms.");
 
+        var validationTimer = Stopwatch.StartNew();
         var output = new Dictionary<string, Geometry>(StringComparer.Ordinal);
+        var territoryIndexForLog = 0;
         foreach (var territory in source.Values)
         {
+            territoryIndexForLog++;
             var parts = assigned[territory.Code];
             if (parts.Count == 0) continue;
             Geometry merged;
@@ -1113,17 +1529,23 @@ static partial class GlobalFrontierLab
             catch { merged = UnaryUnionOp.Union(parts.Select(part => part.Buffer(0))); }
             if (!merged.IsValid) merged = merged.Buffer(0);
             output[territory.Code] = merged;
+            if (territoryIndexForLog % 25 == 0)
+                Console.WriteLine($"Network polygonization: merged {territoryIndexForLog}/{source.Count} territories; elapsed={validationTimer.ElapsedMilliseconds}ms.");
         }
         var missing = source.Keys.Where(code => !output.ContainsKey(code)).OrderBy(code => code, StringComparer.Ordinal).ToArray();
         var invalid = output.Where(item => !item.Value.IsValid).Select(item => item.Key)
             .OrderBy(code => code, StringComparer.Ordinal).ToArray();
+        var outputValidationMilliseconds = validationTimer.ElapsedMilliseconds;
+        Console.WriteLine($"Network polygonization: output validation completed; reconstructed={output.Count}/{source.Count}, invalid={invalid.Length}, missing={missing.Length}, elapsed={outputValidationMilliseconds}ms.");
         return new PolygonizationResult(output, faces.Length, unassigned, excludedWater, missing, invalid,
             fullUnionNodingFallback, dangles.Length, dangles.Sum(line => line.Length),
             cutEdges.Length, cutEdges.Sum(line => line.Length), invalidRings.Length,
             invalidRings.Sum(line => line.Length),
             dangles.OrderByDescending(line => line.Length).Take(100).ToArray(),
             cutEdges.OrderByDescending(line => line.Length).Take(100).ToArray(),
-            invalidRings.OrderByDescending(line => line.Length).Take(100).ToArray());
+            invalidRings.OrderByDescending(line => line.Length).Take(100).ToArray(),
+            multiSourceFaceCount, multiSourceFaceArea, partialSourceCoverageFaceCount,
+            faceExtractionMilliseconds, attributionMilliseconds, outputValidationMilliseconds);
     }
 
     private static string[] BuildTopologyValidationFailureReasons(bool globalSourceFallback,
@@ -1175,6 +1597,54 @@ static partial class GlobalFrontierLab
             .Where(line => !line.IsEmpty && line.NumPoints >= 2 && line.Length > 1e-14)
             .ToArray();
         return Factory.CreateMultiLineString(result);
+    }
+
+    private static CanonicalNodedNetwork DeduplicateNodedSegments(Geometry nodedLinework)
+    {
+        var occurrences = new Dictionary<string, (Coordinate A, Coordinate B, int Count)>(StringComparer.Ordinal);
+        foreach (var line in EnumerateLines(nodedLinework))
+        for (var i = 0; i < line.NumPoints - 1; i++)
+        {
+            var first = line.GetCoordinateN(i);
+            var second = line.GetCoordinateN(i + 1);
+            if (first.Equals2D(second)) continue;
+            var forward = CompareCoordinates(first, second) <= 0;
+            var a = forward ? first : second;
+            var b = forward ? second : first;
+            var key = CoordinateBitsKey(a) + ":" + CoordinateBitsKey(b);
+            if (occurrences.TryGetValue(key, out var item))
+                occurrences[key] = (item.A, item.B, item.Count + 1);
+            else
+                occurrences[key] = (new Coordinate(a), new Coordinate(b), 1);
+        }
+
+        var segments = occurrences.Values
+            .OrderBy(item => item.A.X).ThenBy(item => item.A.Y)
+            .ThenBy(item => item.B.X).ThenBy(item => item.B.Y)
+            .Select(item => Factory.CreateLineString(new[] { item.A, item.B }))
+            .ToArray();
+        var diagnostics = new NodedSegmentDiagnostics(
+            occurrences.Values.Sum(item => item.Count), occurrences.Count,
+            occurrences.Values.Sum(item => item.Count - 1), occurrences.Values.Count(item => item.Count > 1),
+            segments.Length == 0 || Factory.CreateMultiLineString(segments).IsValid);
+        return new CanonicalNodedNetwork(Factory.CreateMultiLineString(segments), diagnostics);
+    }
+
+    private static NodedSegmentDiagnostics DiagnoseNodedSegments(Geometry nodedLinework) =>
+        DeduplicateNodedSegments(nodedLinework).Diagnostics;
+
+    private static int CompareCoordinates(Coordinate a, Coordinate b)
+    {
+        var x = a.X.CompareTo(b.X);
+        return x != 0 ? x : a.Y.CompareTo(b.Y);
+    }
+
+    private static string CoordinateBitsKey(Coordinate coordinate)
+    {
+        var x = coordinate.X == 0 ? 0.0 : coordinate.X;
+        var y = coordinate.Y == 0 ? 0.0 : coordinate.Y;
+        return BitConverter.DoubleToInt64Bits(x).ToString("X16", System.Globalization.CultureInfo.InvariantCulture) +
+            "," + BitConverter.DoubleToInt64Bits(y).ToString("X16", System.Globalization.CultureInfo.InvariantCulture);
     }
 
     private static List<string> GetTerritoryAdjacencies(IReadOnlyDictionary<string, Geometry> territories)

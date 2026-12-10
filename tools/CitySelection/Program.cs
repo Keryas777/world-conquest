@@ -102,6 +102,19 @@ static class Program
             return;
         }
 
+        if (args.Contains("--global-frontier-source-network-targeted-only", StringComparer.OrdinalIgnoreCase))
+        {
+            var publishedGraph = Path.Combine("docs", "voronoi-graph.json");
+            var localGraph = Path.Combine(outDir, "voronoi-graph.json");
+            if (!File.Exists(publishedGraph))
+                throw new FileNotFoundException("Targeted source network audit requires docs/voronoi-graph.json.", publishedGraph);
+
+            File.Copy(publishedGraph, localGraph, overwrite: true);
+            GlobalFrontierLab.RunSelfTests();
+            await GlobalFrontierLab.GenerateAsync(outDir, sourceNetworkOnly: true, sourceNetworkTargetedOnly: true);
+            return;
+        }
+
         if (args.Contains("--c4-only", StringComparer.OrdinalIgnoreCase))
         {
             var publishedGraph = Path.Combine("docs", "voronoi-graph.json");

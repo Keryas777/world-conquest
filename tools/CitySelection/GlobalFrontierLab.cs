@@ -32,7 +32,8 @@ static partial class GlobalFrontierLab
         ("adaptive", "Adaptatif · DP 6,5 km puis 3,8 km (C4.26)")
     };
 
-    public static async Task GenerateAsync(string outDir, bool sourceNetworkOnly = false)
+    public static async Task GenerateAsync(string outDir, bool sourceNetworkOnly = false,
+        bool sourceNetworkTargetedOnly = false)
     {
         var graphPath = Path.Combine(outDir, "voronoi-graph.json");
         if (!File.Exists(graphPath))
