@@ -292,7 +292,7 @@ static partial class GlobalFrontierLab
         Console.WriteLine($"Global frontier screening: cells={cells.Length}, territories={payload.source.territoryCount}, foreign edges={payload.source.foreignEdgeCount}, border pairs={pairs.Length}.");
         Console.WriteLine($"Screening result: {outputPath} ({new FileInfo(outputPath).Length:N0} bytes), {stopwatch.Elapsed.TotalSeconds:F1}s.");
 
-        await GenerateReconstructionAsync(outDir, cells, edges, sourceNetworkOnly);
+        await GenerateReconstructionAsync(outDir, cells, edges, sourceNetworkOnly, sourceNetworkTargetedOnly);
     }
 
     private sealed record SourceEndpointDisplacement(int EndpointCount, int WithinOneMeter,

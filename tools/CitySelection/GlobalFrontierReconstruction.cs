@@ -215,7 +215,7 @@ static partial class GlobalFrontierLab
     }
 
     private static async Task GenerateReconstructionAsync(string outDir, Cell[] cells, Edge[] edges,
-        bool sourceNetworkOnly = false)
+        bool sourceNetworkOnly = false, bool sourceNetworkTargetedOnly = false)
     {
         var timer = Stopwatch.StartNew();
         var phaseTimer = Stopwatch.StartNew();
