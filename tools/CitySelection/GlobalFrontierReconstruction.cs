@@ -827,6 +827,7 @@ static partial class GlobalFrontierLab
         object? source = null;
         object? sourceMaskCoverage = null;
         object? activeDiagnostics = null;
+        object? latestMeasurementCheckpoint = null;
         var auditStartedUtc = DateTime.UtcNow;
 
         async Task Save(string status, string? activePhase = null)
@@ -849,6 +850,7 @@ static partial class GlobalFrontierLab
                 sourceMaskCoverage,
                 activePhase,
                 activeDiagnostics,
+                latestMeasurementCheckpoint,
                 completedExperiments,
                 phaseDurationsMilliseconds = phaseDurations,
                 elapsedMilliseconds = totalTimer.ElapsedMilliseconds,
@@ -1012,44 +1014,142 @@ static partial class GlobalFrontierLab
             var polygonization = PolygonizeNodedTerritoryLinework(network, territories, false, strictOwnership);
             var rebuiltAdjacencies = GetTerritoryAdjacencies(polygonization.Territories);
             var changed = ChangedTerritoryAdjacencies(sourceAdjacencies, rebuiltAdjacencies);
-            return new SourceNetworkTrial(name, noding, polygonization, changed, timer.ElapsedMilliseconds);
+            return new SourceNetworkTrial(name, noding, polygonization, changed,
+                rebuiltAdjacencies.OrderBy(value => value, StringComparer.Ordinal).ToArray(), timer.ElapsedMilliseconds);
         }
 
-        object TrialReport(SourceNetworkTrial trial)
+        async Task<object> TrialReportAsync(SourceNetworkTrial trial, string phasePrefix)
         {
-            var outputOverlaps = BuildTerritoryOverlapDiagnostics(trial.Polygonization.Territories);
-            var territoryChanges = territories.Values.OrderBy(value => value.Code, StringComparer.Ordinal).Select(sourceTerritory =>
+            var outputOverlaps = await RunBoundedPhase($"{phasePrefix}.output-overlap-diagnostics",
+                () => BuildTerritoryOverlapDiagnostics(trial.Polygonization.Territories), TimeSpan.FromMinutes(4));
+            latestMeasurementCheckpoint = new
             {
-                trial.Polygonization.Territories.TryGetValue(sourceTerritory.Code, out var rebuilt);
-                var sourceArea = SphericalAreaKm2(sourceTerritory.Geometry);
-                var rebuiltArea = rebuilt is null ? 0 : SphericalAreaKm2(rebuilt);
-                var intersectionArea = rebuilt is null ? 0 : SphericalAreaKm2(SafeIntersection(sourceTerritory.Geometry, rebuilt));
-                var gainedArea = rebuilt is null ? 0 : SphericalAreaKm2(SafeDifference(rebuilt, sourceTerritory.Geometry));
-                var lostArea = rebuilt is null ? sourceArea : SphericalAreaKm2(SafeDifference(sourceTerritory.Geometry, rebuilt));
-                return new
-                {
-                    territory = sourceTerritory.Code,
-                    owner = sourceTerritory.Owner,
-                    sourceAreaKm2 = sourceArea,
-                    reconstructedAreaKm2 = rebuiltArea,
-                    intersectionAreaKm2 = intersectionArea,
-                    gainedAreaKm2 = gainedArea,
-                    lostAreaKm2 = lostArea,
-                    topologicallyEqual = rebuilt?.EqualsTopologically(sourceTerritory.Geometry) ?? false,
-                    valid = rebuilt?.IsValid ?? false,
-                    sourceComponents = PolygonComponentCount(sourceTerritory.Geometry),
-                    reconstructedComponents = rebuilt is null ? 0 : PolygonComponentCount(rebuilt),
-                    sourceInteriorRings = PolygonHoleCount(sourceTerritory.Geometry),
-                    reconstructedInteriorRings = rebuilt is null ? 0 : PolygonHoleCount(rebuilt),
-                    incidentSourceAdjacencyCount = borders.Count(border => border.A == sourceTerritory.Code || border.B == sourceTerritory.Code)
-                };
-            }).ToArray();
+                method = trial.Name,
+                stage = "output-overlap-diagnostics-complete",
+                outputOverlapPairCount = outputOverlaps.Length,
+                largestOutputOverlaps = outputOverlaps.Take(100)
+            };
+            await Save("measurement-checkpoint", $"{phasePrefix}.output-overlap-diagnostics");
 
-            Geometry? rebuiltWorld = null;
-            string? rebuiltWorldUnionError = null;
-            try { rebuiltWorld = UnaryUnionOp.Union(trial.Polygonization.Territories.Values); }
-            catch (Exception error) { rebuiltWorldUnionError = $"{error.GetType().Name}: {error.Message}"; }
-            var rebuiltAdjacencies = GetTerritoryAdjacencies(trial.Polygonization.Territories);
+            var totalGainedAreaKm2 = 0.0;
+            var totalLostAreaKm2 = 0.0;
+            var topologicallyEqualTerritoryCount = 0;
+            var territoryChanges = await RunBoundedPhase($"{phasePrefix}.territory-surface-comparisons", () =>
+            {
+                var timer = Stopwatch.StartNew();
+                var output = new List<object>(territories.Count);
+                var processed = 0;
+                foreach (var sourceTerritory in territories.Values.OrderBy(value => value.Code, StringComparer.Ordinal))
+                {
+                    trial.Polygonization.Territories.TryGetValue(sourceTerritory.Code, out var rebuilt);
+                    var sourceArea = SphericalAreaKm2(sourceTerritory.Geometry);
+                    var rebuiltArea = rebuilt is null ? 0 : SphericalAreaKm2(rebuilt);
+                    var intersectionArea = rebuilt is null ? 0 : SphericalAreaKm2(SafeIntersection(sourceTerritory.Geometry, rebuilt));
+                    var gainedAreaResidual = rebuiltArea - intersectionArea;
+                    var lostAreaResidual = sourceArea - intersectionArea;
+                    var gainedArea = Math.Max(0, gainedAreaResidual);
+                    var lostArea = Math.Max(0, lostAreaResidual);
+                    var topologicallyEqual = rebuilt is not null && gainedArea == 0 && lostArea == 0 &&
+                        rebuilt.EqualsTopologically(sourceTerritory.Geometry);
+                    if (topologicallyEqual) topologicallyEqualTerritoryCount++;
+                    totalGainedAreaKm2 += gainedArea;
+                    totalLostAreaKm2 += lostArea;
+                    output.Add(new
+                    {
+                        territory = sourceTerritory.Code,
+                        owner = sourceTerritory.Owner,
+                        sourceAreaKm2 = sourceArea,
+                        reconstructedAreaKm2 = rebuiltArea,
+                        intersectionAreaKm2 = intersectionArea,
+                        gainedAreaKm2 = gainedArea,
+                        lostAreaKm2 = lostArea,
+                        gainedAreaArithmeticResidualKm2 = Math.Min(0, gainedAreaResidual),
+                        lostAreaArithmeticResidualKm2 = Math.Min(0, lostAreaResidual),
+                        topologicallyEqual,
+                        valid = rebuilt?.IsValid ?? false,
+                        sourceComponents = PolygonComponentCount(sourceTerritory.Geometry),
+                        reconstructedComponents = rebuilt is null ? 0 : PolygonComponentCount(rebuilt),
+                        sourceInteriorRings = PolygonHoleCount(sourceTerritory.Geometry),
+                        reconstructedInteriorRings = rebuilt is null ? 0 : PolygonHoleCount(rebuilt),
+                        incidentSourceAdjacencyCount = borders.Count(border => border.A == sourceTerritory.Code || border.B == sourceTerritory.Code)
+                    });
+                    processed++;
+                    if (processed % 25 == 0 || processed == territories.Count)
+                    {
+                        Console.WriteLine($"Source network report {trial.Name}: territory surface comparisons {processed}/{territories.Count}; elapsed={timer.Elapsed.TotalSeconds:F1}s, cumulative gain={totalGainedAreaKm2:F6}km2, loss={totalLostAreaKm2:F6}km2.");
+                        latestMeasurementCheckpoint = new
+                        {
+                            method = trial.Name,
+                            stage = "territory-surface-comparisons-running",
+                            processedTerritories = processed,
+                            totalTerritories = territories.Count,
+                            cumulativeGainedAreaKm2 = totalGainedAreaKm2,
+                            cumulativeLostAreaKm2 = totalLostAreaKm2,
+                            topologicallyEqualTerritoryCount,
+                            territoryComparisons = output.ToArray()
+                        };
+                    }
+                }
+                return output.ToArray();
+            }, TimeSpan.FromMinutes(6));
+            latestMeasurementCheckpoint = new
+            {
+                method = trial.Name,
+                stage = "territory-surface-comparisons-complete",
+                territoryCount = territoryChanges.Length,
+                totalGainedAreaKm2,
+                totalLostAreaKm2,
+                topologicallyEqualTerritoryCount,
+                territoryComparisons = territoryChanges
+            };
+            await Save("measurement-checkpoint", $"{phasePrefix}.territory-surface-comparisons");
+
+            var world = await RunBoundedPhase($"{phasePrefix}.world-union-and-area-comparison", () =>
+            {
+                Geometry? rebuiltWorld = null;
+                string? error = null;
+                try { rebuiltWorld = UnaryUnionOp.Union(trial.Polygonization.Territories.Values); }
+                catch (Exception exception) { error = $"{exception.GetType().Name}: {exception.Message}"; }
+                if (rebuiltWorld is null)
+                    return (Geometry: (Geometry?)null, Error: error, AreaKm2: (double?)null,
+                        GainedAreaKm2: (double?)null, LostAreaKm2: (double?)null, Components: (int?)null, InteriorRings: (int?)null);
+                var rebuiltArea = SphericalAreaKm2(rebuiltWorld);
+                var intersectionArea = SphericalAreaKm2(SafeIntersection(rebuiltWorld, land));
+                return (Geometry: (Geometry?)rebuiltWorld, Error: error, AreaKm2: (double?)rebuiltArea,
+                    GainedAreaKm2: (double?)Math.Max(0, rebuiltArea - intersectionArea),
+                    LostAreaKm2: (double?)Math.Max(0, SphericalAreaKm2(land) - intersectionArea),
+                    Components: (int?)PolygonComponentCount(rebuiltWorld),
+                    InteriorRings: (int?)PolygonHoleCount(rebuiltWorld));
+            }, TimeSpan.FromMinutes(5));
+            latestMeasurementCheckpoint = new
+            {
+                method = trial.Name,
+                stage = "world-union-and-area-comparison-complete",
+                succeeded = world.Geometry is not null,
+                error = world.Error,
+                areaKm2 = world.AreaKm2,
+                gainedAreaKm2 = world.GainedAreaKm2,
+                lostAreaKm2 = world.LostAreaKm2,
+                components = world.Components,
+                interiorRings = world.InteriorRings
+            };
+            await Save("measurement-checkpoint", $"{phasePrefix}.world-union-and-area-comparison");
+
+            var coastlineDifferenceKm = await RunBoundedPhase($"{phasePrefix}.coastline-symmetric-difference",
+                () => world.Geometry is null ? (double?)null : BoundarySymmetricDifferenceLengthKm(land, world.Geometry),
+                TimeSpan.FromMinutes(3));
+            latestMeasurementCheckpoint = new
+            {
+                method = trial.Name,
+                stage = "coastline-symmetric-difference-complete",
+                coastlineDifferenceKm,
+                territoryCount = territoryChanges.Length,
+                totalGainedAreaKm2,
+                totalLostAreaKm2,
+                topologicallyEqualTerritoryCount
+            };
+            await Save("measurement-checkpoint", $"{phasePrefix}.coastline-symmetric-difference");
+
             return new
             {
                 method = trial.Name,
@@ -1111,19 +1211,19 @@ static partial class GlobalFrontierLab
                     attributionMilliseconds = trial.Polygonization.AttributionMilliseconds,
                     outputValidationMilliseconds = trial.Polygonization.OutputValidationMilliseconds,
                     sourceAdjacencyCount = sourceAdjacencies.Count,
-                    reconstructedAdjacencyCount = rebuiltAdjacencies.Count,
+                    reconstructedAdjacencyCount = trial.ReconstructedAdjacencies.Length,
                     changedAdjacencies = trial.ChangedAdjacencies,
                     territoryOverlapChanges = BuildTerritoryOverlapChangeDiagnostics(sourceOverlaps, outputOverlaps),
                     outputOverlapPairCount = outputOverlaps.Length,
                     largestOutputOverlaps = outputOverlaps.Take(100),
-                    rebuiltWorldUnionSucceeded = rebuiltWorld is not null,
-                    rebuiltWorldUnionError,
-                    rebuiltWorldUnionAreaKm2 = rebuiltWorld is null ? (double?)null : SphericalAreaKm2(rebuiltWorld),
-                    gainedWorldAreaKm2 = rebuiltWorld is null ? (double?)null : SphericalAreaKm2(SafeDifference(rebuiltWorld, land)),
-                    lostWorldAreaKm2 = rebuiltWorld is null ? (double?)null : SphericalAreaKm2(SafeDifference(land, rebuiltWorld)),
-                    rebuiltWorldComponents = rebuiltWorld is null ? (int?)null : PolygonComponentCount(rebuiltWorld),
-                    rebuiltWorldInteriorRings = rebuiltWorld is null ? (int?)null : PolygonHoleCount(rebuiltWorld),
-                    coastlineSymmetricDifferenceKm = rebuiltWorld is null ? (double?)null : BoundarySymmetricDifferenceLengthKm(land, rebuiltWorld),
+                    rebuiltWorldUnionSucceeded = world.Geometry is not null,
+                    rebuiltWorldUnionError = world.Error,
+                    rebuiltWorldUnionAreaKm2 = world.AreaKm2,
+                    gainedWorldAreaKm2 = world.GainedAreaKm2,
+                    lostWorldAreaKm2 = world.LostAreaKm2,
+                    rebuiltWorldComponents = world.Components,
+                    rebuiltWorldInteriorRings = world.InteriorRings,
+                    coastlineSymmetricDifferenceKm = coastlineDifferenceKm,
                     territoryGeometryComparisons = territoryChanges
                 },
                 trialElapsedMilliseconds = trial.Polygonization.FaceExtractionMilliseconds + trial.Polygonization.AttributionMilliseconds +
@@ -1168,8 +1268,7 @@ static partial class GlobalFrontierLab
             var currentTrial = await RunBoundedPhase("A.current-network.polygonize-and-attribute",
                 () => BuildTrial("A-current-network-exact-dedup", explicitDeduplication.Geometry,
                     explicitDeduplication.Diagnostics, strictOwnership: false), TimeSpan.FromMinutes(8));
-            var currentMetrics = await RunBoundedPhase("A.current-network.area-adjacency-and-coverage-validation",
-                () => TrialReport(currentTrial), TimeSpan.FromMinutes(5));
+            var currentMetrics = await TrialReportAsync(currentTrial, "A.current-network");
             var currentReport = new
             {
                 baseline = "Original shared-border/coast source audit from run #46203855148, preserved above for comparison.",
@@ -1190,8 +1289,7 @@ static partial class GlobalFrontierLab
                 var ntsTrial = await RunBoundedPhase("A.current-network.nts-union-polygonize-and-attribute",
                     () => BuildTrial("A-current-network-nts-unary-union", currentNtsUnion,
                         DiagnoseNodedSegments(currentNtsUnion), strictOwnership: false), TimeSpan.FromMinutes(8));
-                var ntsMetrics = await RunBoundedPhase("A.current-network.nts-union.area-adjacency-and-coverage-validation",
-                    () => TrialReport(ntsTrial), TimeSpan.FromMinutes(5));
+                var ntsMetrics = await TrialReportAsync(ntsTrial, "A.current-network.nts-union");
                 completedExperiments.Add(new { method = "A-current-network-nts-unary-union", polygonization = ntsMetrics });
                 await Save("A-current-network-nts-union-complete");
             }
@@ -1232,8 +1330,7 @@ static partial class GlobalFrontierLab
             var contourTrial = await RunBoundedPhase("B.full-contours.polygonize-strictly-attribute-and-validate",
                 () => BuildTrial("B-full-source-contours-nts-unary-union", contourNtsUnion,
                     DiagnoseNodedSegments(contourNtsUnion), strictOwnership: true), TimeSpan.FromMinutes(8));
-            var contourMetrics = await RunBoundedPhase("B.full-contours.area-adjacency-and-coverage-validation",
-                () => TrialReport(contourTrial), TimeSpan.FromMinutes(5));
+            var contourMetrics = await TrialReportAsync(contourTrial, "B.full-contours");
             completedExperiments.Add(new
             {
                 method = "B-full-source-contours-nts-unary-union",
@@ -1258,7 +1355,8 @@ static partial class GlobalFrontierLab
     }
 
     private sealed record SourceNetworkTrial(string Name, NodedSegmentDiagnostics Noding,
-        PolygonizationResult Polygonization, string[] ChangedAdjacencies, long PolygonizationMilliseconds);
+        PolygonizationResult Polygonization, string[] ChangedAdjacencies, string[] ReconstructedAdjacencies,
+        long PolygonizationMilliseconds);
 
     private static async Task GenerateTargetedSourceNetworkAuditAsync(string outDir, Cell[] cells,
         IReadOnlyDictionary<string, TerritorySource> territories, Stopwatch totalTimer)
@@ -1473,7 +1571,8 @@ static partial class GlobalFrontierLab
                     invalidRings = polygonization.InvalidRingCount,
                     changedAdjacencies = changed
                 };
-                return new SourceNetworkTrial(name, noding, polygonization, changed, timer.ElapsedMilliseconds);
+                return new SourceNetworkTrial(name, noding, polygonization, changed,
+                    adjacencies.OrderBy(value => value, StringComparer.Ordinal).ToArray(), timer.ElapsedMilliseconds);
             }
 
             var currentTrial = Trial("current-network", currentNoded, currentNoding);
@@ -2482,8 +2581,13 @@ static partial class GlobalFrontierLab
     {
         var values = territories.OrderBy(item => item.Key, StringComparer.Ordinal).ToArray();
         var index = new STRtree<int>();
+        var prepared = new NetTopologySuite.Geometries.Prepared.IPreparedGeometry?[values.Length];
         for (var i = 0; i < values.Length; i++)
-            if (!values[i].Value.IsEmpty) index.Insert(values[i].Value.EnvelopeInternal, i);
+        {
+            if (values[i].Value.IsEmpty) continue;
+            index.Insert(values[i].Value.EnvelopeInternal, i);
+            prepared[i] = NetTopologySuite.Geometries.Prepared.PreparedGeometryFactory.Prepare(values[i].Value);
+        }
         index.Build();
 
         var output = new List<TerritoryOverlap>();
@@ -2493,11 +2597,25 @@ static partial class GlobalFrontierLab
             foreach (var j in index.Query(values[i].Value.EnvelopeInternal))
             {
                 if (j <= i) continue;
-                var overlap = SafeIntersection(values[i].Value, values[j].Value);
+                try
+                {
+                    if (!prepared[i]!.Intersects(values[j].Value)) continue;
+                }
+                catch { }
+                Geometry overlap;
+                try
+                {
+                    if (prepared[i]!.Covers(values[j].Value)) overlap = values[j].Value;
+                    else if (prepared[j]!.Covers(values[i].Value)) overlap = values[i].Value;
+                    else overlap = SafeIntersection(values[i].Value, values[j].Value);
+                }
+                catch { overlap = SafeIntersection(values[i].Value, values[j].Value); }
                 var areaKm2 = SphericalAreaKm2(overlap);
                 if (areaKm2 <= TerritoryOverlapDiagnosticThresholdKm2) continue;
                 output.Add(new TerritoryOverlap(values[i].Key, values[j].Key, areaKm2));
             }
+            if ((i + 1) % 25 == 0 || i + 1 == values.Length)
+                Console.WriteLine($"Territory overlap diagnostics: compared envelope candidates for {i + 1}/{values.Length} territories; pairs recorded={output.Count}.");
         }
         return output.OrderByDescending(item => item.AreaKm2)
             .ThenBy(item => item.A, StringComparer.Ordinal)
