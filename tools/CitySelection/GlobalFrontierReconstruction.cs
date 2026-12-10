@@ -39,6 +39,9 @@ static partial class GlobalFrontierLab
     private sealed record NodedSegmentDiagnostics(int AtomicSegmentCount, int DistinctAtomicSegmentCount,
         int DuplicateSegmentOccurrenceCount, int DuplicateSegmentGroupCount, int OutputComponentCount,
         int OutputVertexCount, bool NodedGeometryValid, bool CanonicalGeometryValid);
+    private sealed record NodedSegmentFingerprint(int AtomicSegmentCount, int DistinctSegmentCount, string Sha256);
+    private sealed record NodedNetworkComparison(NodedSegmentFingerprint Explicit, NodedSegmentFingerprint NtsUnion,
+        bool ExactAtomicSegmentSetsEqual);
     private sealed record CanonicalNodedNetwork(Geometry Geometry, NodedSegmentDiagnostics Diagnostics);
     private sealed record PolygonizationResult(Dictionary<string, Geometry> Territories,
         int FaceCount, int UnassignedFaceCount, int ExcludedWaterFaceCount,
@@ -161,6 +164,8 @@ static partial class GlobalFrontierLab
         var pairedDeduplicatedNetwork = DeduplicateNodedSegments(pairedNoded);
         if (!pairedDeduplicatedNetwork.Geometry.EqualsTopologically(pairedDissolved))
             throw new InvalidOperationException("Reconstruction self-test failed: explicit direction-independent deduplication changed the NTS dissolved line set.");
+        if (FingerprintNodedSegments(pairedDeduplicatedNetwork.Geometry) != FingerprintNodedSegments(pairedDissolved))
+            throw new InvalidOperationException("Reconstruction self-test failed: exact atomic-segment fingerprints changed between explicit deduplication and NTS dissolution.");
         var pairedExplicit = PolygonizeNodedTerritoryLinework(pairedDeduplicatedNetwork.Geometry, pairedMasks, false);
         var pairedUnion = PolygonizeNodedTerritoryLinework(pairedDissolved, pairedMasks, false);
         if (pairedExplicit.MissingTerritoryCount != 0 || pairedUnion.MissingTerritoryCount != 0 ||
@@ -1130,13 +1135,22 @@ static partial class GlobalFrontierLab
                 () => DeduplicateNodedSegments(currentNoded), TimeSpan.FromMinutes(4));
             var currentNtsUnion = await RunBoundedPhase("A.current-network.nts-unary-union-dissolution",
                 () => UnaryUnionOp.Union(currentNoded), TimeSpan.FromMinutes(5));
-            var networksEquivalent = await RunBoundedPhase("A.current-network.compare-explicit-and-nts-line-sets",
-                () => explicitDeduplication.Geometry.EqualsTopologically(currentNtsUnion), TimeSpan.FromMinutes(2));
+            var networkComparison = await RunBoundedPhase("A.current-network.compare-explicit-and-nts-line-sets",
+                () =>
+                {
+                    var explicitFingerprint = FingerprintNodedSegments(explicitDeduplication.Geometry);
+                    var ntsFingerprint = FingerprintNodedSegments(currentNtsUnion);
+                    return new NodedNetworkComparison(explicitFingerprint, ntsFingerprint,
+                        explicitFingerprint == ntsFingerprint);
+                }, TimeSpan.FromMinutes(2));
+            var networksEquivalent = networkComparison.ExactAtomicSegmentSetsEqual;
             activeDiagnostics = new
             {
                 stage = "A-current-network-dissolved",
                 currentNodingStats,
                 explicitDeduplication = explicitDeduplication.Diagnostics,
+                explicitDeduplicationFingerprint = networkComparison.Explicit,
+                ntsUnionFingerprint = networkComparison.NtsUnion,
                 ntsUnionComponents = currentNtsUnion.NumGeometries,
                 explicitAndNtsNetworksTopologicallyEqual = networksEquivalent
             };
@@ -1152,7 +1166,9 @@ static partial class GlobalFrontierLab
                 baseline = "Original shared-border/coast source audit from run #46203855148, preserved above for comparison.",
                 currentNetworkNodeDiagnostics = currentNodingStats,
                 explicitDeduplication = explicitDeduplication.Diagnostics,
+                explicitDeduplicationFingerprint = networkComparison.Explicit,
                 ntsUnionNodeDiagnostics = DiagnoseNodedSegments(currentNtsUnion),
+                ntsUnionFingerprint = networkComparison.NtsUnion,
                 explicitAndNtsNetworksTopologicallyEqual = networksEquivalent,
                 currentNtsUnionComponents = currentNtsUnion.NumGeometries,
                 polygonization = currentMetrics
@@ -1182,14 +1198,23 @@ static partial class GlobalFrontierLab
                 () => DeduplicateNodedSegments(contourNoded), TimeSpan.FromMinutes(4));
             var contourNtsUnion = await RunBoundedPhase("B.full-contours.nts-unary-union-dissolution",
                 () => UnaryUnionOp.Union(contourNoded), TimeSpan.FromMinutes(5));
-            var contourNetworksEquivalent = await RunBoundedPhase("B.full-contours.compare-explicit-and-nts-line-sets",
-                () => contourDeduplicated.Geometry.EqualsTopologically(contourNtsUnion), TimeSpan.FromMinutes(2));
+            var contourNetworkComparison = await RunBoundedPhase("B.full-contours.compare-explicit-and-nts-line-sets",
+                () =>
+                {
+                    var explicitFingerprint = FingerprintNodedSegments(contourDeduplicated.Geometry);
+                    var ntsFingerprint = FingerprintNodedSegments(contourNtsUnion);
+                    return new NodedNetworkComparison(explicitFingerprint, ntsFingerprint,
+                        explicitFingerprint == ntsFingerprint);
+                }, TimeSpan.FromMinutes(2));
+            var contourNetworksEquivalent = contourNetworkComparison.ExactAtomicSegmentSetsEqual;
             activeDiagnostics = new
             {
                 stage = "B-source-contours-dissolved",
                 sourceRingComponents = sourceContours.NumGeometries,
                 contourNodingStats,
                 explicitDeduplication = contourDeduplicated.Diagnostics,
+                explicitDeduplicationFingerprint = contourNetworkComparison.Explicit,
+                ntsUnionFingerprint = contourNetworkComparison.NtsUnion,
                 ntsUnionComponents = contourNtsUnion.NumGeometries,
                 explicitAndNtsNetworksTopologicallyEqual = contourNetworksEquivalent
             };
@@ -1206,7 +1231,9 @@ static partial class GlobalFrontierLab
                 sourceRingComponentCount = sourceContours.NumGeometries,
                 robustNodedSegmentDiagnostics = contourNodingStats,
                 explicitDeduplication = contourDeduplicated.Diagnostics,
+                explicitDeduplicationFingerprint = contourNetworkComparison.Explicit,
                 explicitAndNtsNetworksTopologicallyEqual = contourNetworksEquivalent,
+                ntsUnionFingerprint = contourNetworkComparison.NtsUnion,
                 ntsUnionComponents = contourNtsUnion.NumGeometries,
                 polygonization = contourMetrics
             });
@@ -2265,6 +2292,34 @@ static partial class GlobalFrontierLab
 
     private static NodedSegmentDiagnostics DiagnoseNodedSegments(Geometry nodedLinework) =>
         DeduplicateNodedSegments(nodedLinework).Diagnostics;
+
+    private static NodedSegmentFingerprint FingerprintNodedSegments(Geometry linework)
+    {
+        var segments = new HashSet<string>(StringComparer.Ordinal);
+        var atomicSegmentCount = 0;
+        foreach (var line in EnumerateLines(linework))
+        for (var i = 0; i < line.NumPoints - 1; i++)
+        {
+            var first = line.GetCoordinateN(i);
+            var second = line.GetCoordinateN(i + 1);
+            if (first.Equals2D(second)) continue;
+            atomicSegmentCount++;
+            var forward = CompareCoordinates(first, second) <= 0;
+            var a = forward ? first : second;
+            var b = forward ? second : first;
+            segments.Add(CoordinateBitsKey(a) + ":" + CoordinateBitsKey(b));
+        }
+
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var separator = new byte[] { (byte)'\n' };
+        foreach (var segment in segments.OrderBy(key => key, StringComparer.Ordinal))
+        {
+            hash.AppendData(System.Text.Encoding.ASCII.GetBytes(segment));
+            hash.AppendData(separator);
+        }
+        return new NodedSegmentFingerprint(atomicSegmentCount, segments.Count,
+            Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant());
+    }
 
     private static int CompareCoordinates(Coordinate a, Coordinate b)
     {
