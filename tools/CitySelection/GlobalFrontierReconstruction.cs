@@ -26,6 +26,9 @@ static partial class GlobalFrontierLab
     private sealed record TerritoryBorder(string Key, string A, string B, string OwnerA, string OwnerB,
         LineString[] SourceLines);
     private sealed record TerritoryOverlap(string A, string B, double AreaKm2);
+    private sealed record FaceOwnershipIssue(int FaceIndex, string Kind, double AreaDegrees2,
+        double AreaKm2, double CentroidLongitude, double CentroidLatitude,
+        string[] FullyCoveringTerritories, string[] PositiveOverlapTerritories);
     private sealed record NodedSegmentDiagnostics(int AtomicSegmentCount, int DistinctAtomicSegmentCount,
         int DuplicateSegmentOccurrenceCount, int DuplicateSegmentGroupCount, int OutputComponentCount,
         int OutputVertexCount, bool NodedGeometryValid, bool CanonicalGeometryValid);
@@ -40,7 +43,8 @@ static partial class GlobalFrontierLab
         int MultiSourceFaceCount = 0, double MultiSourceFaceAreaDegrees2 = 0,
         int PartialSourceCoverageFaceCount = 0, long FaceExtractionMilliseconds = 0,
         long AttributionMilliseconds = 0, long OutputValidationMilliseconds = 0,
-        int AmbiguousSourceOwnershipFaceCount = 0, string[]? AmbiguousSourceOwnershipTerritories = null)
+        int AmbiguousSourceOwnershipFaceCount = 0, string[]? AmbiguousSourceOwnershipTerritories = null,
+        FaceOwnershipIssue[]? FaceOwnershipIssues = null, int FaceOwnershipIssueCount = 0)
     {
         public int MissingTerritoryCount => MissingTerritories.Length;
         public int InvalidTerritoryCount => InvalidTerritories.Length;
@@ -1033,6 +1037,19 @@ static partial class GlobalFrontierLab
                     partialSourceCoverageFaceCount = trial.Polygonization.PartialSourceCoverageFaceCount,
                     ambiguousSourceOwnershipFaceCount = trial.Polygonization.AmbiguousSourceOwnershipFaceCount,
                     ambiguousSourceOwnershipTerritories = trial.Polygonization.AmbiguousSourceOwnershipTerritories,
+                    faceOwnershipIssueCount = trial.Polygonization.FaceOwnershipIssueCount,
+                    faceOwnershipIssueDetailsTruncated = trial.Polygonization.FaceOwnershipIssueCount > (trial.Polygonization.FaceOwnershipIssues?.Length ?? 0),
+                    faceOwnershipIssues = (trial.Polygonization.FaceOwnershipIssues ?? Array.Empty<FaceOwnershipIssue>()).Select(issue => new
+                    {
+                        faceIndex = issue.FaceIndex,
+                        kind = issue.Kind,
+                        areaDegrees2 = issue.AreaDegrees2,
+                        areaKm2 = issue.AreaKm2,
+                        centroidLongitude = issue.CentroidLongitude,
+                        centroidLatitude = issue.CentroidLatitude,
+                        fullyCoveringTerritories = issue.FullyCoveringTerritories,
+                        positiveOverlapTerritories = issue.PositiveOverlapTerritories
+                    }),
                     dangleCount = trial.Polygonization.DangleCount,
                     dangleLengthDegrees = trial.Polygonization.DangleLength,
                     cutEdgeCount = trial.Polygonization.CutEdgeCount,
@@ -1819,6 +1836,7 @@ static partial class GlobalFrontierLab
         var partialSourceCoverageFaceCount = 0;
         var ambiguousSourceOwnershipFaceCount = 0;
         var ambiguousSourceOwnershipTerritories = new HashSet<string>(StringComparer.Ordinal);
+        var faceOwnershipIssues = new List<FaceOwnershipIssue>();
         for (var faceIndex = 0; faceIndex < faces.Length; faceIndex++)
         {
             if (faceIndex > 0 && faceIndex % 500 == 0)
@@ -1848,6 +1866,24 @@ static partial class GlobalFrontierLab
                 multiSourceFaceArea += face.Area;
             }
             if (!fullyCoveredByAnySource && positiveSourceOverlapCodes.Count > 0) partialSourceCoverageFaceCount++;
+
+            var hasMultiplePositiveOverlaps = positiveSourceOverlapCodes.Count > 1;
+            var hasPartialCoverage = !fullyCoveredByAnySource && positiveSourceOverlapCodes.Count > 0;
+            if (hasMultiplePositiveOverlaps || hasPartialCoverage || fullyCoveredSourceCodes.Count > 1)
+            {
+                var kind = (hasMultiplePositiveOverlaps, hasPartialCoverage, fullyCoveredSourceCodes.Count > 1) switch
+                {
+                    (true, true, _) => "multiple-source-overlap-and-partial-coverage",
+                    (true, false, _) => "multiple-source-overlap",
+                    (false, true, _) => "partial-source-coverage",
+                    _ => "multiple-full-source-coverage"
+                };
+                var centroid = face.Centroid.Coordinate;
+                faceOwnershipIssues.Add(new FaceOwnershipIssue(faceIndex, kind, face.Area,
+                    SphericalAreaKm2(face), centroid.X, centroid.Y,
+                    fullyCoveredSourceCodes.OrderBy(code => code, StringComparer.Ordinal).ToArray(),
+                    positiveSourceOverlapCodes.OrderBy(code => code, StringComparer.Ordinal).ToArray()));
+            }
 
             if (requireUnambiguousOwnership)
             {
@@ -1937,7 +1973,9 @@ static partial class GlobalFrontierLab
             invalidRings.OrderByDescending(line => line.Length).Take(100).ToArray(),
             multiSourceFaceCount, multiSourceFaceArea, partialSourceCoverageFaceCount,
             faceExtractionMilliseconds, attributionMilliseconds, outputValidationMilliseconds,
-            ambiguousSourceOwnershipFaceCount, ambiguousSourceOwnershipTerritories.OrderBy(code => code, StringComparer.Ordinal).ToArray());
+            ambiguousSourceOwnershipFaceCount, ambiguousSourceOwnershipTerritories.OrderBy(code => code, StringComparer.Ordinal).ToArray(),
+            faceOwnershipIssues.OrderByDescending(issue => issue.AreaKm2).ThenBy(issue => issue.FaceIndex).Take(100).ToArray(),
+            faceOwnershipIssues.Count);
     }
 
     private static string[] BuildTopologyValidationFailureReasons(bool globalSourceFallback,
