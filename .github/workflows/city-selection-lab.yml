@@ -99,7 +99,7 @@ jobs:
       - name: Run source network polygonization audit only
         if: steps.scope.outputs.global_only == 'true' && steps.scope.outputs.source_network_only == 'true'
         timeout-minutes: 25
-        run: dotnet run --project tools/CitySelection/CitySelection.csproj --configuration Release -- --global-frontier-source-network-targeted-only
+        run: dotnet run --project tools/CitySelection/CitySelection.csproj --configuration Release -- --global-frontier-source-network-only
       - name: Run full city-selection experiments
         if: steps.scope.outputs.c4_only != 'true' && steps.scope.outputs.frontier_only != 'true' && steps.scope.outputs.global_only != 'true'
         run: dotnet run --project tools/CitySelection/CitySelection.csproj --configuration Release
