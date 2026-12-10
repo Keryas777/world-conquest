@@ -892,32 +892,8 @@ static partial class GlobalFrontierLab
         }, StringComparer.Ordinal);
         var results = new List<object>();
         object? activeDiagnostics = null;
+        object? sourceMaskCoverage = null;
         var path = Path.Combine(outDir, "global-frontier-source-network-targeted-audit.json");
-        var sourceMaskUnion = UnaryUnionOp.Union(territories.Values.Select(value => value.Geometry));
-        var sourceCellUnion = UnaryUnionOp.Union(cells.Select(cell => cell.Geometry));
-        var sourceMaskOverlapPairs = BuildTerritoryOverlapDiagnostics(territories.ToDictionary(item => item.Key,
-            item => item.Value.Geometry, StringComparer.Ordinal));
-        var sourceMaskAreaSum = territories.Values.Sum(value => SphericalAreaKm2(value.Geometry));
-        var sourceMaskCoverage = new
-        {
-            territoryMaskCount = territories.Count,
-            emptyTerritoryMaskCount = territories.Count(item => item.Value.Geometry.IsEmpty),
-            invalidTerritoryMaskCodes = territories.Values.Where(value => !value.Geometry.IsValid).Select(value => value.Code).ToArray(),
-            territoryMaskComponents = territories.Values.Sum(value => PolygonComponentCount(value.Geometry)),
-            territoryMaskInteriorRings = territories.Values.Sum(value => PolygonHoleCount(value.Geometry)),
-            territoryMaskAreaSumKm2 = sourceMaskAreaSum,
-            territoryMaskUnionAreaKm2 = SphericalAreaKm2(sourceMaskUnion),
-            territoryMaskOverlapAreaSumKm2 = Math.Max(0, sourceMaskAreaSum - SphericalAreaKm2(sourceMaskUnion)),
-            territoryMaskOverlapPairCount = sourceMaskOverlapPairs.Length,
-            largestTerritoryMaskOverlaps = sourceMaskOverlapPairs.Take(100),
-            territoryMaskUnionComponents = PolygonComponentCount(sourceMaskUnion),
-            territoryMaskUnionInteriorRings = PolygonHoleCount(sourceMaskUnion),
-            sourceCellUnionComponents = PolygonComponentCount(sourceCellUnion),
-            sourceCellUnionInteriorRings = PolygonHoleCount(sourceCellUnion),
-            territoryMaskVsSourceCellUnionSymmetricDifferenceKm2 = SphericalAreaKm2(SafeDifference(sourceMaskUnion, sourceCellUnion)) +
-                SphericalAreaKm2(SafeDifference(sourceCellUnion, sourceMaskUnion)),
-            gapReference = "The published cell union is the independent geometric reference available inside this repository; no external global land mask is used to classify source-mask gaps."
-        };
 
         async Task Save(string status, string? activeCase = null)
         {
@@ -937,6 +913,46 @@ static partial class GlobalFrontierLab
             await File.WriteAllTextAsync(path, JsonSerializer.Serialize(snapshot, new JsonSerializerOptions { WriteIndented = true }));
         }
 
+        await Save("world-source-mask-coverage-running");
+        Console.WriteLine("Source network targeted audit: checking collective source-mask coverage and overlaps.");
+        var sourceCoverageTimer = Stopwatch.StartNew();
+        var sourceMaskUnion = UnaryUnionOp.Union(territories.Values.Select(value => value.Geometry));
+        Geometry? sourceCellUnion = null;
+        string? sourceCellUnionError = null;
+        try { sourceCellUnion = UnaryUnionOp.Union(cells.Select(cell => cell.Geometry)); }
+        catch (Exception error) { sourceCellUnionError = $"{error.GetType().Name}: {error.Message}"; }
+        var sourceMaskOverlapPairs = BuildTerritoryOverlapDiagnostics(territories.ToDictionary(item => item.Key,
+            item => item.Value.Geometry, StringComparer.Ordinal));
+        var sourceMaskAreaSum = territories.Values.Sum(value => SphericalAreaKm2(value.Geometry));
+        var sourceCellAreaSum = cells.Sum(cell => SphericalAreaKm2(cell.Geometry));
+        sourceMaskCoverage = new
+        {
+            territoryMaskCount = territories.Count,
+            emptyTerritoryMaskCount = territories.Count(item => item.Value.Geometry.IsEmpty),
+            invalidTerritoryMaskCodes = territories.Values.Where(value => !value.Geometry.IsValid).Select(value => value.Code).ToArray(),
+            invalidSourceCellCount = cells.Count(cell => cell.Geometry.IsEmpty || !cell.Geometry.IsValid),
+            territoryMaskComponents = territories.Values.Sum(value => PolygonComponentCount(value.Geometry)),
+            territoryMaskInteriorRings = territories.Values.Sum(value => PolygonHoleCount(value.Geometry)),
+            territoryMaskAreaSumKm2 = sourceMaskAreaSum,
+            territoryMaskUnionAreaKm2 = SphericalAreaKm2(sourceMaskUnion),
+            territoryMaskOverlapAreaSumKm2 = Math.Max(0, sourceMaskAreaSum - SphericalAreaKm2(sourceMaskUnion)),
+            territoryMaskOverlapPairCount = sourceMaskOverlapPairs.Length,
+            largestTerritoryMaskOverlaps = sourceMaskOverlapPairs.Take(100),
+            territoryMaskUnionComponents = PolygonComponentCount(sourceMaskUnion),
+            territoryMaskUnionInteriorRings = PolygonHoleCount(sourceMaskUnion),
+            sourceCellAreaSumKm2 = sourceCellAreaSum,
+            sourceCellUnionSucceeded = sourceCellUnion is not null,
+            sourceCellUnionError,
+            sourceCellUnionAreaKm2 = sourceCellUnion is null ? (double?)null : SphericalAreaKm2(sourceCellUnion),
+            sourceCellUnionComponents = sourceCellUnion is null ? (int?)null : PolygonComponentCount(sourceCellUnion),
+            sourceCellUnionInteriorRings = sourceCellUnion is null ? (int?)null : PolygonHoleCount(sourceCellUnion),
+            territoryMaskVsSourceCellUnionSymmetricDifferenceKm2 = sourceCellUnion is null ? (double?)null :
+                SphericalAreaKm2(SafeDifference(sourceMaskUnion, sourceCellUnion)) +
+                SphericalAreaKm2(SafeDifference(sourceCellUnion, sourceMaskUnion)),
+            gapReference = "The published cell union is the independent geometric reference available inside this repository; no external global land mask is used to classify source-mask gaps."
+        };
+        Console.WriteLine($"Source network targeted audit: mask-overlap pairs={sourceMaskOverlapPairs.Length}, global cell union success={sourceCellUnion is not null}, elapsed={sourceCoverageTimer.Elapsed.TotalSeconds:F1}s.");
+        await Save("world-source-mask-coverage-complete");
         await Save("targeted-cases-running");
         foreach (var targetSet in targetSets)
         {
