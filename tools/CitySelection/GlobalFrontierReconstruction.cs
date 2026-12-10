@@ -1982,8 +1982,14 @@ static partial class GlobalFrontierLab
         Console.WriteLine($"Network polygonization: face extraction completed; faces={faces.Length}, dangles={dangles.Length}, cut edges={cutEdges.Length}, invalid rings={invalidRings.Length}, elapsed={faceExtractionMilliseconds}ms.");
         var attributionTimer = Stopwatch.StartNew();
         var territoryIndex = new STRtree<string>();
-        foreach (var item in source.Values) territoryIndex.Insert(item.Geometry.EnvelopeInternal, item.Code);
+        var preparedTerritories = new Dictionary<string, NetTopologySuite.Geometries.Prepared.IPreparedGeometry>(StringComparer.Ordinal);
+        foreach (var item in source.Values)
+        {
+            territoryIndex.Insert(item.Geometry.EnvelopeInternal, item.Code);
+            preparedTerritories[item.Code] = NetTopologySuite.Geometries.Prepared.PreparedGeometryFactory.Prepare(item.Geometry);
+        }
         territoryIndex.Build();
+        Console.WriteLine($"Network polygonization: face attribution index ready; masks={preparedTerritories.Count}, elapsed={attributionTimer.ElapsedMilliseconds}ms.");
         var assigned = source.Keys.ToDictionary(key => key, _ => new List<Geometry>(), StringComparer.Ordinal);
         var unassigned = 0;
         var excludedWater = 0;
@@ -1995,12 +2001,17 @@ static partial class GlobalFrontierLab
         var areaMembershipPrecisionFloorResidualKm2 = 0.0;
         var ambiguousSourceOwnershipTerritories = new HashSet<string>(StringComparer.Ordinal);
         var faceOwnershipIssues = new List<FaceOwnershipIssue>();
+        long envelopeCandidateCount = 0;
+        long preparedIntersectionCount = 0;
+        long exactIntersectionOverlayCount = 0;
+        long differenceOverlayCount = 0;
         for (var faceIndex = 0; faceIndex < faces.Length; faceIndex++)
         {
-            if (faceIndex > 0 && faceIndex % 500 == 0)
-                Console.WriteLine($"Network polygonization: attributing face {faceIndex}/{faces.Length}; elapsed={attributionTimer.ElapsedMilliseconds}ms.");
+            if (faceIndex > 0 && faceIndex % 250 == 0)
+                Console.WriteLine($"Network polygonization: attributing face {faceIndex}/{faces.Length}; elapsed={attributionTimer.ElapsedMilliseconds}ms, envelope candidates={envelopeCandidateCount}, prepared intersections={preparedIntersectionCount}, exact intersection overlays={exactIntersectionOverlayCount}, difference overlays={differenceOverlayCount}.");
             var face = faces[faceIndex];
             var faceMaskCandidates = territoryIndex.Query(face.EnvelopeInternal).Distinct(StringComparer.Ordinal).ToArray();
+            envelopeCandidateCount += faceMaskCandidates.Length;
             var positiveSourceOverlapCodes = new List<string>();
             var positiveSourceOverlaps = new List<FaceSourceOverlap>();
             var coverageEvaluationErrors = new List<string>();
@@ -2012,24 +2023,33 @@ static partial class GlobalFrontierLab
             {
                 var mask = source[code].Geometry;
                 var coversFace = false;
+                var intersectsFace = false;
                 try
                 {
-                    coversFace = mask.Covers(face);
+                    var preparedMask = preparedTerritories[code];
+                    coversFace = preparedMask.Covers(face);
                     if (coversFace)
                     {
                         fullyCoveredByAnySource = true;
                         fullyCoveredSourceCodes.Add(code);
                         areaCoveredSourceCodes.Add(code);
                     }
+                    else
+                    {
+                        intersectsFace = preparedMask.Intersects(face);
+                        if (intersectsFace) preparedIntersectionCount++;
+                    }
                 }
                 catch (Exception error)
                 {
                     coverageFailureSourceCodes.Add(code);
-                    coverageEvaluationErrors.Add($"{code}.covers: {error.GetType().Name}: {error.Message}");
+                    coverageEvaluationErrors.Add($"{code}.prepared-coverage: {error.GetType().Name}: {error.Message}");
                 }
+                if (!coversFace && !intersectsFace) continue;
                 try
                 {
-                    var overlapArea = face.Intersection(mask).Area;
+                    var overlapArea = coversFace ? face.Area : face.Intersection(mask).Area;
+                    if (!coversFace) exactIntersectionOverlayCount++;
                     if (overlapArea > 1e-14)
                     {
                         positiveSourceOverlapCodes.Add(code);
@@ -2041,6 +2061,7 @@ static partial class GlobalFrontierLab
                         {
                             try
                             {
+                                differenceOverlayCount++;
                                 var outside = face.Difference(mask);
                                 outsideArea = outside.Area;
                                 outsideAreaKm2 = SphericalAreaKm2(outside);
@@ -2131,7 +2152,7 @@ static partial class GlobalFrontierLab
 
             var point = face.InteriorPoint;
             var candidates = territoryIndex.Query(point.EnvelopeInternal)
-                .Where(code => source[code].Geometry.Covers(point))
+                .Where(code => preparedTerritories[code].Covers(point))
                 .ToArray();
             if (candidates.Length == 0)
             {
