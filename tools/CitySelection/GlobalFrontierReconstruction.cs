@@ -27,8 +27,8 @@ static partial class GlobalFrontierLab
         LineString[] SourceLines);
     private sealed record TerritoryOverlap(string A, string B, double AreaKm2);
     private sealed record FaceSourceOverlap(string Territory, double IntersectionAreaDegrees2, double FractionOfFace,
-        double FaceOutsideMaskAreaDegrees2, double FaceOutsideMaskAreaKm2, bool AreaCoveredExactly,
-        string? DifferenceError);
+        double FaceOutsideMaskAreaDegrees2, double FaceOutsideMaskAreaKm2, bool AreaCoveredWithinMachineResolution,
+        double FaceAreaRoundoffBoundDegrees2, string? DifferenceError);
     private sealed record FaceOwnershipIssue(int FaceIndex, string Kind, double AreaDegrees2,
         double AreaKm2, double CentroidLongitude, double CentroidLatitude,
         string[] FullyCoveringTerritories, string[] AreaCoveredTerritories, string[] PositiveOverlapTerritories,
@@ -170,6 +170,9 @@ static partial class GlobalFrontierLab
             PolygonizeNodedTerritoryLinework(DeduplicateNodedSegments(partialNoded).Geometry, partialOverlap, false).MissingTerritoryCount != 0)
             throw new InvalidOperationException("Reconstruction self-test failed: a partial shared-border overlap was not split, deduplicated and reconstructed.");
 
+        var overlappingMasks = CreateTestTerritories(("AA", Rect(0, 0, 2, 2)), ("BB", Rect(1, 0, 3, 2)));
+        AssertSourceContourReconstruction("preserved positive-area source overlap", overlappingMasks, 2, 1);
+
         var tripleJunction = CreateTestTerritories(("AA", Rect(0, 0, 1, 1)),
             ("BB", Rect(1, 0, 2, 1)), ("CC", Rect(0, 1, 2, 2)));
         AssertSourceContourReconstruction("three-territory T-junction", tripleJunction, 3, 3);
@@ -220,7 +223,7 @@ static partial class GlobalFrontierLab
         var noded = NodeLinework(linework);
         var explicitNetwork = DeduplicateNodedSegments(noded);
         var rebuilt = PolygonizeNodedTerritoryLinework(explicitNetwork.Geometry, source, false,
-            requireUnambiguousOwnership: true);
+            requireCompleteSourceAreaCoverage: true);
         if (!explicitNetwork.Diagnostics.NodedGeometryValid || !explicitNetwork.Diagnostics.CanonicalGeometryValid ||
             rebuilt.Territories.Count != expectedTerritoryCount ||
             rebuilt.MissingTerritoryCount != 0 || rebuilt.InvalidTerritoryCount != 0 || rebuilt.UnassignedFaceCount != 0 ||
@@ -1055,7 +1058,17 @@ static partial class GlobalFrontierLab
                         fullyCoveringTerritories = issue.FullyCoveringTerritories,
                         areaCoveredTerritories = issue.AreaCoveredTerritories,
                         positiveOverlapTerritories = issue.PositiveOverlapTerritories,
-                        positiveOverlaps = issue.PositiveOverlaps,
+                        positiveOverlaps = issue.PositiveOverlaps.Select(overlap => new
+                        {
+                            territory = overlap.Territory,
+                            intersectionAreaDegrees2 = overlap.IntersectionAreaDegrees2,
+                            fractionOfFace = overlap.FractionOfFace,
+                            faceOutsideMaskAreaDegrees2 = overlap.FaceOutsideMaskAreaDegrees2,
+                            faceOutsideMaskAreaKm2 = overlap.FaceOutsideMaskAreaKm2,
+                            areaCoveredWithinMachineResolution = overlap.AreaCoveredWithinMachineResolution,
+                            faceAreaRoundoffBoundDegrees2 = overlap.FaceAreaRoundoffBoundDegrees2,
+                            differenceError = overlap.DifferenceError
+                        }),
                         faceValid = issue.FaceValid,
                         faceValidityError = issue.FaceValidityError,
                         envelope = issue.Envelope,
@@ -1348,10 +1361,10 @@ static partial class GlobalFrontierLab
             await Save("current-noded", targetSet.Name);
 
             SourceNetworkTrial Trial(string name, Geometry network, NodedSegmentDiagnostics noding,
-                bool requireUnambiguousOwnership = false)
+                bool requireCompleteSourceAreaCoverage = false)
             {
                 var timer = Stopwatch.StartNew();
-                var polygonization = PolygonizeNodedTerritoryLinework(network, selected, false, requireUnambiguousOwnership);
+                var polygonization = PolygonizeNodedTerritoryLinework(network, selected, false, requireCompleteSourceAreaCoverage);
                 var adjacencies = GetTerritoryAdjacencies(polygonization.Territories);
                 var changed = ChangedTerritoryAdjacencies(expectedAdjacencies, adjacencies);
                 Console.WriteLine($"Source network targeted case {targetSet.Name}/{name}: faces={polygonization.FaceCount}, assigned={polygonization.Territories.Count}/{selected.Count}, missing={polygonization.MissingTerritoryCount}, invalid={polygonization.InvalidTerritoryCount}, dangles={polygonization.DangleCount}, cut={polygonization.CutEdgeCount}, invalid rings={polygonization.InvalidRingCount}, changed adjacencies={changed.Length}, polygonization={timer.ElapsedMilliseconds}ms.");
@@ -1384,7 +1397,17 @@ static partial class GlobalFrontierLab
                         fullyCoveringTerritories = issue.FullyCoveringTerritories,
                         areaCoveredTerritories = issue.AreaCoveredTerritories,
                         positiveOverlapTerritories = issue.PositiveOverlapTerritories,
-                        positiveOverlaps = issue.PositiveOverlaps,
+                        positiveOverlaps = issue.PositiveOverlaps.Select(overlap => new
+                        {
+                            territory = overlap.Territory,
+                            intersectionAreaDegrees2 = overlap.IntersectionAreaDegrees2,
+                            fractionOfFace = overlap.FractionOfFace,
+                            faceOutsideMaskAreaDegrees2 = overlap.FaceOutsideMaskAreaDegrees2,
+                            faceOutsideMaskAreaKm2 = overlap.FaceOutsideMaskAreaKm2,
+                            areaCoveredWithinMachineResolution = overlap.AreaCoveredWithinMachineResolution,
+                            faceAreaRoundoffBoundDegrees2 = overlap.FaceAreaRoundoffBoundDegrees2,
+                            differenceError = overlap.DifferenceError
+                        }),
                         faceValid = issue.FaceValid,
                         faceValidityError = issue.FaceValidityError,
                         envelope = issue.Envelope,
@@ -1432,7 +1455,7 @@ static partial class GlobalFrontierLab
             var contourUnionMs = phase.ElapsedMilliseconds - contourNodingMs;
             var contourUnionStats = DiagnoseNodedSegments(contourUnion);
             var contourTrial = Trial("full-source-contours-nts-unary-union", contourUnion, contourUnionStats,
-                requireUnambiguousOwnership: true);
+                requireCompleteSourceAreaCoverage: true);
             await Save("full-source-contours-polygonized", targetSet.Name);
 
             var trials = new[] { currentTrial, deduplicatedTrial, dissolvedTrial, contourTrial };
@@ -1494,7 +1517,17 @@ static partial class GlobalFrontierLab
                             fullyCoveringTerritories = issue.FullyCoveringTerritories,
                             areaCoveredTerritories = issue.AreaCoveredTerritories,
                             positiveOverlapTerritories = issue.PositiveOverlapTerritories,
-                            positiveOverlaps = issue.PositiveOverlaps,
+                            positiveOverlaps = issue.PositiveOverlaps.Select(overlap => new
+                            {
+                                territory = overlap.Territory,
+                                intersectionAreaDegrees2 = overlap.IntersectionAreaDegrees2,
+                                fractionOfFace = overlap.FractionOfFace,
+                                faceOutsideMaskAreaDegrees2 = overlap.FaceOutsideMaskAreaDegrees2,
+                                faceOutsideMaskAreaKm2 = overlap.FaceOutsideMaskAreaKm2,
+                                areaCoveredWithinMachineResolution = overlap.AreaCoveredWithinMachineResolution,
+                                faceAreaRoundoffBoundDegrees2 = overlap.FaceAreaRoundoffBoundDegrees2,
+                                differenceError = overlap.DifferenceError
+                            }),
                             faceValid = issue.FaceValid,
                             faceValidityError = issue.FaceValidityError,
                             envelope = issue.Envelope,
@@ -1873,18 +1906,18 @@ static partial class GlobalFrontierLab
 
     private static PolygonizationResult PolygonizeTerritoryLinework(Geometry linework,
         IReadOnlyDictionary<string, TerritorySource> source,
-        bool fullUnionNodingFallback, bool requireUnambiguousOwnership = false)
+        bool fullUnionNodingFallback, bool requireCompleteSourceAreaCoverage = false)
     {
         var timer = Stopwatch.StartNew();
         Console.WriteLine($"Network polygonization: robust noding started; input components={linework.NumGeometries}.");
         var noded = NodeLinework(linework);
         Console.WriteLine($"Network polygonization: robust noding completed; output components={noded.NumGeometries}, elapsed={timer.ElapsedMilliseconds}ms.");
-        return PolygonizeNodedTerritoryLinework(noded, source, fullUnionNodingFallback, requireUnambiguousOwnership);
+        return PolygonizeNodedTerritoryLinework(noded, source, fullUnionNodingFallback, requireCompleteSourceAreaCoverage);
     }
 
     private static PolygonizationResult PolygonizeNodedTerritoryLinework(Geometry nodedLinework,
         IReadOnlyDictionary<string, TerritorySource> source,
-        bool fullUnionNodingFallback, bool requireUnambiguousOwnership = false)
+        bool fullUnionNodingFallback, bool requireCompleteSourceAreaCoverage = false)
     {
         var faceTimer = Stopwatch.StartNew();
         Console.WriteLine($"Network polygonization: face extraction started; masks={source.Count}, noded line components={nodedLinework.NumGeometries}.");
@@ -1951,7 +1984,10 @@ static partial class GlobalFrontierLab
                         positiveSourceOverlapCodes.Add(code);
                         var outsideArea = 0.0;
                         var outsideAreaKm2 = 0.0;
-                        var areaCoveredExactly = coversFace;
+                        var areaCoveredWithinMachineResolution = coversFace;
+                        // One ULP at this face's area scale bounds floating-point overlay residue;
+                        // this does not snap coordinates or bridge a spatial gap.
+                        var faceAreaRoundoffBound = Math.BitIncrement(face.Area) - face.Area;
                         string? differenceError = null;
                         if (!coversFace)
                         {
@@ -1959,8 +1995,8 @@ static partial class GlobalFrontierLab
                             {
                                 var outside = face.Difference(mask);
                                 outsideArea = outside.Area;
-                                areaCoveredExactly = outsideArea == 0.0;
-                                if (areaCoveredExactly) areaCoveredSourceCodes.Add(code);
+                                areaCoveredWithinMachineResolution = outsideArea <= faceAreaRoundoffBound;
+                                if (areaCoveredWithinMachineResolution) areaCoveredSourceCodes.Add(code);
                                 else outsideAreaKm2 = SphericalAreaKm2(outside);
                             }
                             catch (Exception error)
@@ -1971,7 +2007,7 @@ static partial class GlobalFrontierLab
                             }
                         }
                         positiveSourceOverlaps.Add(new FaceSourceOverlap(code, overlapArea, overlapArea / face.Area,
-                            outsideArea, outsideAreaKm2, areaCoveredExactly, differenceError));
+                            outsideArea, outsideAreaKm2, areaCoveredWithinMachineResolution, faceAreaRoundoffBound, differenceError));
                     }
                 }
                 catch (Exception error)
@@ -1998,7 +2034,7 @@ static partial class GlobalFrontierLab
                 if (hasPartialCoverage) kinds.Add("partial-source-coverage");
                 if (fullyCoveredSourceCodes.Count > 1) kinds.Add("multiple-full-source-coverage");
                 if (coverageEvaluationErrors.Count > 0) kinds.Add("source-coverage-evaluation-failed");
-                if (hasCoveragePredicateOnlyFailure) kinds.Add("covers-predicate-false-but-zero-area-gap");
+                if (hasCoveragePredicateOnlyFailure) kinds.Add("covers-predicate-false-within-machine-resolution");
                 var centroid = face.Centroid.Coordinate;
                 var validation = new IsValidOp(face).ValidationError;
                 var envelope = face.EnvelopeInternal;
@@ -2013,14 +2049,18 @@ static partial class GlobalFrontierLab
                     coverageEvaluationErrors.Take(10).ToArray()));
             }
 
-            if (requireUnambiguousOwnership)
+            if (requireCompleteSourceAreaCoverage)
             {
                 var intersectionOrDifferenceFailed = coverageEvaluationErrors.Any(error =>
                     error.Contains(".intersection:", StringComparison.Ordinal) || error.Contains(".difference:", StringComparison.Ordinal));
-                if (!intersectionOrDifferenceFailed && areaCoveredSourceCodes.Count == 1 && positiveSourceOverlapCodes.Count == 1 &&
-                    areaCoveredSourceCodes[0] == positiveSourceOverlapCodes[0])
+                var positiveOverlapSet = positiveSourceOverlapCodes.ToHashSet(StringComparer.Ordinal);
+                var completeAreaOwnership = positiveOverlapSet.Count > 0 && areaCoveredSourceCodes.Count == positiveOverlapSet.Count &&
+                    areaCoveredSourceCodes.All(positiveOverlapSet.Contains) && positiveOverlapSet.All(areaCoveredSourceCodes.Contains);
+                if (!intersectionOrDifferenceFailed && completeAreaOwnership)
                 {
-                    assigned[areaCoveredSourceCodes[0]].Add(face);
+                    // Preserve existing positive-area source overlaps by assigning a face to every
+                    // source mask that covers its full area. This does not resolve or invent ownership.
+                    foreach (var code in areaCoveredSourceCodes) assigned[code].Add(face);
                     continue;
                 }
                 if (positiveSourceOverlapCodes.Count > 0 || coverageEvaluationErrors.Count > 0)
