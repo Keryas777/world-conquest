@@ -1091,7 +1091,7 @@ static partial class GlobalFrontierLab
                     sourceAdjacencyCount = sourceAdjacencies.Count,
                     reconstructedAdjacencyCount = rebuiltAdjacencies.Count,
                     changedAdjacencies = trial.ChangedAdjacencies,
-                    territoryOverlapChanges = BuildTerritoryOverlapChangeDiagnostics(sourceTerritoryOverlaps, outputOverlaps),
+                    territoryOverlapChanges = BuildTerritoryOverlapChangeDiagnostics(sourceOverlaps, outputOverlaps),
                     outputOverlapPairCount = outputOverlaps.Length,
                     largestOutputOverlaps = outputOverlaps.Take(100),
                     rebuiltWorldUnionSucceeded = rebuiltWorld is not null,
