@@ -19,6 +19,7 @@ using NetTopologySuite.Precision;
 static partial class GlobalFrontierLab
 {
     private const double AreaMembershipPrecisionFloorKm2 = 1e-6;
+    private const double TerritoryOverlapDiagnosticThresholdKm2 = 1e-6;
     private static long _robustIntersectionFallbackCount;
     private static long _robustDifferenceFallbackCount;
     private static long _precisionReducedOverlayFallbackCount;
@@ -820,11 +821,18 @@ static partial class GlobalFrontierLab
         {
             var snapshot = new
             {
-                schema = "world-conquest.global-frontier-source-network-audit.v2",
+                schema = "world-conquest.global-frontier-source-network-audit.v3",
                 status,
                 startedUtc = auditStartedUtc.ToString("O"),
                 updatedUtc = DateTime.UtcNow.ToString("O"),
                 method = "world comparison: current shared-border/coast network after noding/deduplication versus noded/dissolved complete territory contours",
+                measurementPolicy = new
+                {
+                    areaMembershipPrecisionFloorKm2 = AreaMembershipPrecisionFloorKm2,
+                    territoryOverlapDiagnosticThresholdKm2 = TerritoryOverlapDiagnosticThresholdKm2,
+                    faceMembershipRule = "Assign only when the measured face-minus-mask area is within the stated areal floor; no coordinate snapping or endpoint movement is applied.",
+                    adjacencyRule = "A territory pair is adjacent when boundary intersection contains a positive-length linear component longer than 1e-10 coordinate degrees; point-only contacts are excluded."
+                },
                 source,
                 sourceMaskCoverage,
                 activePhase,
@@ -2294,7 +2302,6 @@ static partial class GlobalFrontierLab
     private static TerritoryOverlap[] BuildTerritoryOverlapDiagnostics(
         IReadOnlyDictionary<string, Geometry> territories)
     {
-        const double reportAreaThresholdKm2 = 1e-6;
         var values = territories.OrderBy(item => item.Key, StringComparer.Ordinal).ToArray();
         var index = new STRtree<int>();
         for (var i = 0; i < values.Length; i++)
@@ -2310,7 +2317,7 @@ static partial class GlobalFrontierLab
                 if (j <= i) continue;
                 var overlap = SafeIntersection(values[i].Value, values[j].Value);
                 var areaKm2 = SphericalAreaKm2(overlap);
-                if (areaKm2 <= reportAreaThresholdKm2) continue;
+                if (areaKm2 <= TerritoryOverlapDiagnosticThresholdKm2) continue;
                 output.Add(new TerritoryOverlap(values[i].Key, values[j].Key, areaKm2));
             }
         }
@@ -2324,7 +2331,6 @@ static partial class GlobalFrontierLab
         IReadOnlyCollection<TerritoryOverlap> sourceOverlaps,
         IReadOnlyCollection<TerritoryOverlap> reconstructedOverlaps)
     {
-        const double changeThresholdKm2 = 1e-6;
         var source = sourceOverlaps.ToDictionary(item => $"{item.A}|{item.B}", StringComparer.Ordinal);
         var reconstructed = reconstructedOverlaps.ToDictionary(item => $"{item.A}|{item.B}", StringComparer.Ordinal);
         var added = reconstructed.Where(item => !source.ContainsKey(item.Key)).Select(item => item.Value)
@@ -2343,14 +2349,14 @@ static partial class GlobalFrontierLab
                 reconstructedOverlapAreaKm2 = pair.Reconstructed.AreaKm2,
                 areaDeltaKm2 = pair.Reconstructed.AreaKm2 - pair.Source.AreaKm2
             })
-            .Where(item => Math.Abs(item.areaDeltaKm2) > changeThresholdKm2)
+            .Where(item => Math.Abs(item.areaDeltaKm2) > TerritoryOverlapDiagnosticThresholdKm2)
             .OrderByDescending(item => Math.Abs(item.areaDeltaKm2))
             .ThenBy(item => item.territoryA, StringComparer.Ordinal)
             .ThenBy(item => item.territoryB, StringComparer.Ordinal).ToArray();
 
         return new
         {
-            areaThresholdKm2 = changeThresholdKm2,
+            areaThresholdKm2 = TerritoryOverlapDiagnosticThresholdKm2,
             sourcePairCount = source.Count,
             reconstructedPairCount = reconstructed.Count,
             sourceOverlapAreaSumKm2 = source.Values.Sum(item => item.AreaKm2),
