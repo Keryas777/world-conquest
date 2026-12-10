@@ -18,6 +18,7 @@ using NetTopologySuite.Precision;
 
 static partial class GlobalFrontierLab
 {
+    private const double AreaMembershipPrecisionFloorKm2 = 1e-6;
     private static long _robustIntersectionFallbackCount;
     private static long _robustDifferenceFallbackCount;
     private static long _precisionReducedOverlayFallbackCount;
@@ -27,8 +28,8 @@ static partial class GlobalFrontierLab
         LineString[] SourceLines);
     private sealed record TerritoryOverlap(string A, string B, double AreaKm2);
     private sealed record FaceSourceOverlap(string Territory, double IntersectionAreaDegrees2, double FractionOfFace,
-        double FaceOutsideMaskAreaDegrees2, double FaceOutsideMaskAreaKm2, bool AreaCoveredWithinMachineResolution,
-        double FaceAreaRoundoffBoundDegrees2, string? DifferenceError);
+        double FaceOutsideMaskAreaDegrees2, double FaceOutsideMaskAreaKm2, bool AreaCoveredWithinArealThreshold,
+        double AreaMembershipPrecisionFloorKm2, string? DifferenceError);
     private sealed record FaceOwnershipIssue(int FaceIndex, string Kind, double AreaDegrees2,
         double AreaKm2, double CentroidLongitude, double CentroidLatitude,
         string[] FullyCoveringTerritories, string[] AreaCoveredTerritories, string[] PositiveOverlapTerritories,
@@ -49,7 +50,8 @@ static partial class GlobalFrontierLab
         int PartialSourceCoverageFaceCount = 0, long FaceExtractionMilliseconds = 0,
         long AttributionMilliseconds = 0, long OutputValidationMilliseconds = 0,
         int AmbiguousSourceOwnershipFaceCount = 0, string[]? AmbiguousSourceOwnershipTerritories = null,
-        FaceOwnershipIssue[]? FaceOwnershipIssues = null, int FaceOwnershipIssueCount = 0)
+        FaceOwnershipIssue[]? FaceOwnershipIssues = null, int FaceOwnershipIssueCount = 0,
+        int AreaMembershipPrecisionFloorPairCount = 0, double AreaMembershipPrecisionFloorResidualKm2 = 0)
     {
         public int MissingTerritoryCount => MissingTerritories.Length;
         public int InvalidTerritoryCount => InvalidTerritories.Length;
@@ -1045,6 +1047,9 @@ static partial class GlobalFrontierLab
                     partialSourceCoverageFaceCount = trial.Polygonization.PartialSourceCoverageFaceCount,
                     ambiguousSourceOwnershipFaceCount = trial.Polygonization.AmbiguousSourceOwnershipFaceCount,
                     ambiguousSourceOwnershipTerritories = trial.Polygonization.AmbiguousSourceOwnershipTerritories,
+                    areaMembershipPrecisionFloorKm2 = AreaMembershipPrecisionFloorKm2,
+                    areaMembershipPrecisionFloorPairCount = trial.Polygonization.AreaMembershipPrecisionFloorPairCount,
+                    areaMembershipPrecisionFloorResidualKm2 = trial.Polygonization.AreaMembershipPrecisionFloorResidualKm2,
                     faceOwnershipIssueCount = trial.Polygonization.FaceOwnershipIssueCount,
                     faceOwnershipIssueDetailsTruncated = trial.Polygonization.FaceOwnershipIssueCount > (trial.Polygonization.FaceOwnershipIssues?.Length ?? 0),
                     faceOwnershipIssues = (trial.Polygonization.FaceOwnershipIssues ?? Array.Empty<FaceOwnershipIssue>()).Select(issue => new
@@ -1065,8 +1070,8 @@ static partial class GlobalFrontierLab
                             fractionOfFace = overlap.FractionOfFace,
                             faceOutsideMaskAreaDegrees2 = overlap.FaceOutsideMaskAreaDegrees2,
                             faceOutsideMaskAreaKm2 = overlap.FaceOutsideMaskAreaKm2,
-                            areaCoveredWithinMachineResolution = overlap.AreaCoveredWithinMachineResolution,
-                            faceAreaRoundoffBoundDegrees2 = overlap.FaceAreaRoundoffBoundDegrees2,
+                            areaCoveredWithinArealThreshold = overlap.AreaCoveredWithinArealThreshold,
+                            areaMembershipPrecisionFloorKm2 = overlap.AreaMembershipPrecisionFloorKm2,
                             differenceError = overlap.DifferenceError
                         }),
                         faceValid = issue.FaceValid,
@@ -1086,6 +1091,7 @@ static partial class GlobalFrontierLab
                     sourceAdjacencyCount = sourceAdjacencies.Count,
                     reconstructedAdjacencyCount = rebuiltAdjacencies.Count,
                     changedAdjacencies = trial.ChangedAdjacencies,
+                    territoryOverlapChanges = BuildTerritoryOverlapChangeDiagnostics(sourceTerritoryOverlaps, outputOverlaps),
                     outputOverlapPairCount = outputOverlaps.Length,
                     largestOutputOverlaps = outputOverlaps.Take(100),
                     rebuiltWorldUnionSucceeded = rebuiltWorld is not null,
@@ -1384,6 +1390,9 @@ static partial class GlobalFrontierLab
                     partialSourceCoverageFaces = polygonization.PartialSourceCoverageFaceCount,
                     ambiguousSourceOwnershipFaces = polygonization.AmbiguousSourceOwnershipFaceCount,
                     ambiguousSourceOwnershipTerritories = polygonization.AmbiguousSourceOwnershipTerritories,
+                    areaMembershipPrecisionFloorKm2 = AreaMembershipPrecisionFloorKm2,
+                    areaMembershipPrecisionFloorPairCount = polygonization.AreaMembershipPrecisionFloorPairCount,
+                    areaMembershipPrecisionFloorResidualKm2 = polygonization.AreaMembershipPrecisionFloorResidualKm2,
                     faceOwnershipIssueCount = polygonization.FaceOwnershipIssueCount,
                     faceOwnershipIssueDetailsTruncated = polygonization.FaceOwnershipIssueCount > (polygonization.FaceOwnershipIssues?.Length ?? 0),
                     faceOwnershipIssues = (polygonization.FaceOwnershipIssues ?? Array.Empty<FaceOwnershipIssue>()).Select(issue => new
@@ -1395,7 +1404,7 @@ static partial class GlobalFrontierLab
                         centroidLongitude = issue.CentroidLongitude,
                         centroidLatitude = issue.CentroidLatitude,
                         fullyCoveringTerritories = issue.FullyCoveringTerritories,
-                        areaCoveredTerritories = issue.AreaCoveredTerritories,
+                            areaCoveredTerritories = issue.AreaCoveredTerritories,
                         positiveOverlapTerritories = issue.PositiveOverlapTerritories,
                         positiveOverlaps = issue.PositiveOverlaps.Select(overlap => new
                         {
@@ -1404,8 +1413,8 @@ static partial class GlobalFrontierLab
                             fractionOfFace = overlap.FractionOfFace,
                             faceOutsideMaskAreaDegrees2 = overlap.FaceOutsideMaskAreaDegrees2,
                             faceOutsideMaskAreaKm2 = overlap.FaceOutsideMaskAreaKm2,
-                            areaCoveredWithinMachineResolution = overlap.AreaCoveredWithinMachineResolution,
-                            faceAreaRoundoffBoundDegrees2 = overlap.FaceAreaRoundoffBoundDegrees2,
+                            areaCoveredWithinArealThreshold = overlap.AreaCoveredWithinArealThreshold,
+                            areaMembershipPrecisionFloorKm2 = overlap.AreaMembershipPrecisionFloorKm2,
                             differenceError = overlap.DifferenceError
                         }),
                         faceValid = issue.FaceValid,
@@ -1462,6 +1471,7 @@ static partial class GlobalFrontierLab
             var trialReports = trials.Select(trial =>
             {
                 var reconstruction = trial.Polygonization.Territories;
+                var reconstructionOverlaps = BuildTerritoryOverlapDiagnostics(reconstruction);
                 var territoryComparison = selected.Values.OrderBy(value => value.Code, StringComparer.Ordinal).Select(source =>
                 {
                     reconstruction.TryGetValue(source.Code, out var output);
@@ -1504,6 +1514,9 @@ static partial class GlobalFrontierLab
                         partialSourceCoverageFaces = trial.Polygonization.PartialSourceCoverageFaceCount,
                         ambiguousSourceOwnershipFaces = trial.Polygonization.AmbiguousSourceOwnershipFaceCount,
                         ambiguousSourceOwnershipTerritories = trial.Polygonization.AmbiguousSourceOwnershipTerritories,
+                        areaMembershipPrecisionFloorKm2 = AreaMembershipPrecisionFloorKm2,
+                        areaMembershipPrecisionFloorPairCount = trial.Polygonization.AreaMembershipPrecisionFloorPairCount,
+                        areaMembershipPrecisionFloorResidualKm2 = trial.Polygonization.AreaMembershipPrecisionFloorResidualKm2,
                         faceOwnershipIssueCount = trial.Polygonization.FaceOwnershipIssueCount,
                         faceOwnershipIssueDetailsTruncated = trial.Polygonization.FaceOwnershipIssueCount > (trial.Polygonization.FaceOwnershipIssues?.Length ?? 0),
                         faceOwnershipIssues = (trial.Polygonization.FaceOwnershipIssues ?? Array.Empty<FaceOwnershipIssue>()).Select(issue => new
@@ -1515,7 +1528,7 @@ static partial class GlobalFrontierLab
                             centroidLongitude = issue.CentroidLongitude,
                             centroidLatitude = issue.CentroidLatitude,
                             fullyCoveringTerritories = issue.FullyCoveringTerritories,
-                            areaCoveredTerritories = issue.AreaCoveredTerritories,
+                        areaCoveredTerritories = issue.AreaCoveredTerritories,
                             positiveOverlapTerritories = issue.PositiveOverlapTerritories,
                             positiveOverlaps = issue.PositiveOverlaps.Select(overlap => new
                             {
@@ -1524,8 +1537,8 @@ static partial class GlobalFrontierLab
                                 fractionOfFace = overlap.FractionOfFace,
                                 faceOutsideMaskAreaDegrees2 = overlap.FaceOutsideMaskAreaDegrees2,
                                 faceOutsideMaskAreaKm2 = overlap.FaceOutsideMaskAreaKm2,
-                                areaCoveredWithinMachineResolution = overlap.AreaCoveredWithinMachineResolution,
-                                faceAreaRoundoffBoundDegrees2 = overlap.FaceAreaRoundoffBoundDegrees2,
+                                areaCoveredWithinArealThreshold = overlap.AreaCoveredWithinArealThreshold,
+                                areaMembershipPrecisionFloorKm2 = overlap.AreaMembershipPrecisionFloorKm2,
                                 differenceError = overlap.DifferenceError
                             }),
                             faceValid = issue.FaceValid,
@@ -1545,6 +1558,7 @@ static partial class GlobalFrontierLab
                         sourceAdjacencyCount = expectedAdjacencies.Count,
                         reconstructedAdjacencyCount = GetTerritoryAdjacencies(trial.Polygonization.Territories).Count,
                         changedAdjacencies = trial.ChangedAdjacencies,
+                        territoryOverlapChanges = BuildTerritoryOverlapChangeDiagnostics(overlapPairs, reconstructionOverlaps),
                         polygonizationMilliseconds = trial.PolygonizationMilliseconds,
                         territories = territoryComparison
                     }
@@ -1942,6 +1956,8 @@ static partial class GlobalFrontierLab
         var multiSourceFaceArea = 0.0;
         var partialSourceCoverageFaceCount = 0;
         var ambiguousSourceOwnershipFaceCount = 0;
+        var areaMembershipPrecisionFloorPairCount = 0;
+        var areaMembershipPrecisionFloorResidualKm2 = 0.0;
         var ambiguousSourceOwnershipTerritories = new HashSet<string>(StringComparer.Ordinal);
         var faceOwnershipIssues = new List<FaceOwnershipIssue>();
         for (var faceIndex = 0; faceIndex < faces.Length; faceIndex++)
@@ -1984,10 +2000,7 @@ static partial class GlobalFrontierLab
                         positiveSourceOverlapCodes.Add(code);
                         var outsideArea = 0.0;
                         var outsideAreaKm2 = 0.0;
-                        var areaCoveredWithinMachineResolution = coversFace;
-                        // One ULP at this face's area scale bounds floating-point overlay residue;
-                        // this does not snap coordinates or bridge a spatial gap.
-                        var faceAreaRoundoffBound = Math.BitIncrement(face.Area) - face.Area;
+                        var areaCoveredWithinArealThreshold = coversFace;
                         string? differenceError = null;
                         if (!coversFace)
                         {
@@ -1995,9 +2008,14 @@ static partial class GlobalFrontierLab
                             {
                                 var outside = face.Difference(mask);
                                 outsideArea = outside.Area;
-                                areaCoveredWithinMachineResolution = outsideArea <= faceAreaRoundoffBound;
-                                if (areaCoveredWithinMachineResolution) areaCoveredSourceCodes.Add(code);
-                                else outsideAreaKm2 = SphericalAreaKm2(outside);
+                                outsideAreaKm2 = SphericalAreaKm2(outside);
+                                areaCoveredWithinArealThreshold = outsideAreaKm2 <= AreaMembershipPrecisionFloorKm2;
+                                if (areaCoveredWithinArealThreshold)
+                                {
+                                    areaCoveredSourceCodes.Add(code);
+                                    areaMembershipPrecisionFloorPairCount++;
+                                    areaMembershipPrecisionFloorResidualKm2 += outsideAreaKm2;
+                                }
                             }
                             catch (Exception error)
                             {
@@ -2007,7 +2025,8 @@ static partial class GlobalFrontierLab
                             }
                         }
                         positiveSourceOverlaps.Add(new FaceSourceOverlap(code, overlapArea, overlapArea / face.Area,
-                            outsideArea, outsideAreaKm2, areaCoveredWithinMachineResolution, faceAreaRoundoffBound, differenceError));
+                            outsideArea, outsideAreaKm2, areaCoveredWithinArealThreshold,
+                            AreaMembershipPrecisionFloorKm2, differenceError));
                     }
                 }
                 catch (Exception error)
@@ -2021,7 +2040,7 @@ static partial class GlobalFrontierLab
                 multiSourceFaceCount++;
                 multiSourceFaceArea += face.Area;
             }
-            var hasPartialCoverage = positiveSourceOverlapCodes.Count > 0 && areaCoveredSourceCodes.Count == 0;
+            var hasPartialCoverage = positiveSourceOverlapCodes.Count > areaCoveredSourceCodes.Count;
             if (hasPartialCoverage) partialSourceCoverageFaceCount++;
 
             var hasMultiplePositiveOverlaps = positiveSourceOverlapCodes.Count > 1;
@@ -2034,7 +2053,7 @@ static partial class GlobalFrontierLab
                 if (hasPartialCoverage) kinds.Add("partial-source-coverage");
                 if (fullyCoveredSourceCodes.Count > 1) kinds.Add("multiple-full-source-coverage");
                 if (coverageEvaluationErrors.Count > 0) kinds.Add("source-coverage-evaluation-failed");
-                if (hasCoveragePredicateOnlyFailure) kinds.Add("covers-predicate-false-within-machine-resolution");
+                if (hasCoveragePredicateOnlyFailure) kinds.Add("covers-predicate-false-within-1e-6-km2");
                 var centroid = face.Centroid.Coordinate;
                 var validation = new IsValidOp(face).ValidationError;
                 var envelope = face.EnvelopeInternal;
@@ -2146,7 +2165,7 @@ static partial class GlobalFrontierLab
             faceExtractionMilliseconds, attributionMilliseconds, outputValidationMilliseconds,
             ambiguousSourceOwnershipFaceCount, ambiguousSourceOwnershipTerritories.OrderBy(code => code, StringComparer.Ordinal).ToArray(),
             faceOwnershipIssues.OrderByDescending(issue => issue.AreaKm2).ThenBy(issue => issue.FaceIndex).Take(100).ToArray(),
-            faceOwnershipIssues.Count);
+            faceOwnershipIssues.Count, areaMembershipPrecisionFloorPairCount, areaMembershipPrecisionFloorResidualKm2);
     }
 
     private static string[] BuildTopologyValidationFailureReasons(bool globalSourceFallback,
@@ -2299,6 +2318,50 @@ static partial class GlobalFrontierLab
             .ThenBy(item => item.A, StringComparer.Ordinal)
             .ThenBy(item => item.B, StringComparer.Ordinal)
             .ToArray();
+    }
+
+    private static object BuildTerritoryOverlapChangeDiagnostics(
+        IReadOnlyCollection<TerritoryOverlap> sourceOverlaps,
+        IReadOnlyCollection<TerritoryOverlap> reconstructedOverlaps)
+    {
+        const double changeThresholdKm2 = 1e-6;
+        var source = sourceOverlaps.ToDictionary(item => $"{item.A}|{item.B}", StringComparer.Ordinal);
+        var reconstructed = reconstructedOverlaps.ToDictionary(item => $"{item.A}|{item.B}", StringComparer.Ordinal);
+        var added = reconstructed.Where(item => !source.ContainsKey(item.Key)).Select(item => item.Value)
+            .OrderByDescending(item => item.AreaKm2).ThenBy(item => item.A, StringComparer.Ordinal)
+            .ThenBy(item => item.B, StringComparer.Ordinal).ToArray();
+        var lost = source.Where(item => !reconstructed.ContainsKey(item.Key)).Select(item => item.Value)
+            .OrderByDescending(item => item.AreaKm2).ThenBy(item => item.A, StringComparer.Ordinal)
+            .ThenBy(item => item.B, StringComparer.Ordinal).ToArray();
+        var areaChanged = source.Keys.Intersect(reconstructed.Keys, StringComparer.Ordinal)
+            .Select(key => (Source: source[key], Reconstructed: reconstructed[key]))
+            .Select(pair => new
+            {
+                territoryA = pair.Source.A,
+                territoryB = pair.Source.B,
+                sourceOverlapAreaKm2 = pair.Source.AreaKm2,
+                reconstructedOverlapAreaKm2 = pair.Reconstructed.AreaKm2,
+                areaDeltaKm2 = pair.Reconstructed.AreaKm2 - pair.Source.AreaKm2
+            })
+            .Where(item => Math.Abs(item.areaDeltaKm2) > changeThresholdKm2)
+            .OrderByDescending(item => Math.Abs(item.areaDeltaKm2))
+            .ThenBy(item => item.territoryA, StringComparer.Ordinal)
+            .ThenBy(item => item.territoryB, StringComparer.Ordinal).ToArray();
+
+        return new
+        {
+            areaThresholdKm2 = changeThresholdKm2,
+            sourcePairCount = source.Count,
+            reconstructedPairCount = reconstructed.Count,
+            sourceOverlapAreaSumKm2 = source.Values.Sum(item => item.AreaKm2),
+            reconstructedOverlapAreaSumKm2 = reconstructed.Values.Sum(item => item.AreaKm2),
+            addedPairCount = added.Length,
+            addedPairs = added.Take(100),
+            lostPairCount = lost.Length,
+            lostPairs = lost.Take(100),
+            areaChangedPairCount = areaChanged.Length,
+            areaChangedPairs = areaChanged.Take(100)
+        };
     }
 
     private static HashSet<string> FindEmptyClipTerritories(Cell[] cells,
