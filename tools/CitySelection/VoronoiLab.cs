@@ -689,12 +689,13 @@ static class VoronoiLab
     {
         if (geometry.IsEmpty) return null;
 
+        var prepared = PrepareGeoJsonGeometry(geometry);
+        var polygons = new List<Polygon>();
+        CollectPolygonParts(prepared, polygons);
+        if (polygons.Count == 0) return null;
+
         object Coordinates(Coordinate[] coords) =>
-            coords.Select(c => new[]
-            {
-                Math.Round(c.X, 5),
-                Math.Round(c.Y, 5)
-            }).ToArray();
+            coords.Select(c => new[] { c.X, c.Y }).ToArray();
 
         object PolygonCoordinates(Polygon polygon)
         {
@@ -704,34 +705,171 @@ static class VoronoiLab
             return rings;
         }
 
-        if (geometry is Polygon polygon)
-            return new { type = "Polygon", coordinates = PolygonCoordinates(polygon) };
+        if (polygons.Count == 1)
+            return new { type = "Polygon", coordinates = PolygonCoordinates(polygons[0]) };
 
-        if (geometry is MultiPolygon multi)
+        return new
         {
-            var polygons = Enumerable.Range(0, multi.NumGeometries)
-                .Select(i => PolygonCoordinates((Polygon)multi.GetGeometryN(i)))
-                .ToArray();
-            return new { type = "MultiPolygon", coordinates = polygons };
+            type = "MultiPolygon",
+            coordinates = polygons.Select(PolygonCoordinates).ToArray()
+        };
+    }
+
+    private static Geometry PrepareGeoJsonGeometry(Geometry geometry)
+    {
+        var sourcePolygons = new List<Polygon>();
+        CollectPolygonParts(geometry, sourcePolygons);
+        if (sourcePolygons.Count == 0) return GeometryFactory.CreatePolygon();
+
+        Geometry BuildPolygonal(IEnumerable<Polygon> parts)
+        {
+            var values = parts.ToArray();
+            return values.Length switch
+            {
+                0 => GeometryFactory.CreatePolygon(),
+                1 => values[0],
+                _ => GeometryFactory.CreateMultiPolygon(values)
+            };
         }
 
-        // Intersection can exceptionally return a geometry collection.
-        var polygonParts = Enumerable.Range(0, geometry.NumGeometries)
-            .Select(i => geometry.GetGeometryN(i))
-            .OfType<Polygon>()
+        LinearRing RoundRing(LinearRing ring)
+        {
+            var coordinates = ring.Coordinates
+                .Select(point => new Coordinate(Math.Round(point.X, 5), Math.Round(point.Y, 5)))
+                .ToArray();
+            return GeometryFactory.CreateLinearRing(coordinates);
+        }
+
+        Polygon RoundPolygon(Polygon polygon)
+        {
+            var shell = RoundRing((LinearRing)polygon.ExteriorRing);
+            var holes = Enumerable.Range(0, polygon.NumInteriorRings)
+                .Select(i => RoundRing((LinearRing)polygon.GetInteriorRingN(i)))
+                .ToArray();
+            return GeometryFactory.CreatePolygon(shell, holes);
+        }
+
+        var original = BuildPolygonal(sourcePolygons);
+        Geometry rounded;
+        try
+        {
+            rounded = BuildPolygonal(sourcePolygons.Select(RoundPolygon));
+        }
+        catch
+        {
+            // If coordinate rounding collapses a ring, retain its valid full-precision geometry.
+            if (original.IsValid) return original;
+            throw;
+        }
+
+        if (rounded.IsValid) return rounded;
+
+        Geometry repaired;
+        try
+        {
+            repaired = rounded.Buffer(0);
+        }
+        catch
+        {
+            if (original.IsValid) return original;
+            throw;
+        }
+
+        if (HasSamePolygonStructure(rounded, repaired) && repaired.IsValid)
+            return repaired;
+
+        // A repair that removes an island or changes a hole is less safe than
+        // retaining the original, already-validated full-precision geometry.
+        if (original.IsValid) return original;
+
+        try
+        {
+            repaired = original.Buffer(0);
+            if (HasSamePolygonStructure(original, repaired) && repaired.IsValid)
+                return repaired;
+        }
+        catch
+        {
+            // The explicit failure below preserves the cell rather than writing invalid GeoJSON.
+        }
+
+        throw new InvalidOperationException("GeoJSON precision reduction produced invalid polygon geometry and no structure-preserving repair was possible.");
+    }
+
+    private static bool HasSamePolygonStructure(Geometry before, Geometry after)
+    {
+        var beforeParts = new List<Polygon>();
+        var afterParts = new List<Polygon>();
+        CollectPolygonParts(before, beforeParts);
+        CollectPolygonParts(after, afterParts);
+        return beforeParts.Count == afterParts.Count &&
+               beforeParts.Sum(polygon => polygon.NumInteriorRings) ==
+               afterParts.Sum(polygon => polygon.NumInteriorRings);
+    }
+
+    private static void CollectPolygonParts(Geometry geometry, ICollection<Polygon> output)
+    {
+        if (geometry.IsEmpty) return;
+        if (geometry is Polygon polygon)
+        {
+            output.Add(polygon);
+            return;
+        }
+
+        if (geometry is not GeometryCollection) return;
+        for (var i = 0; i < geometry.NumGeometries; i++)
+            CollectPolygonParts(geometry.GetGeometryN(i), output);
+    }
+
+    public static void RunSerializationSelfTests()
+    {
+        const long doualaId = 2232593;
+        using var document = JsonDocument.Parse(File.ReadAllText(Path.Combine("docs", "voronoi-graph.json")));
+        var cells = document.RootElement.GetProperty("cells").EnumerateArray().ToArray();
+        var target = cells.SingleOrDefault(cell => cell.GetProperty("id").GetInt64() == doualaId);
+        if (target.ValueKind == JsonValueKind.Undefined)
+            throw new InvalidOperationException("Serialization self-test failed: the published Douala fixture is missing.");
+
+        var source = ParseGeoJsonGeometry(target.GetProperty("geometry"))
+            ?? throw new InvalidOperationException("Serialization self-test failed: Douala has no polygon geometry.");
+        var sourceComponents = new List<Polygon>();
+        CollectPolygonParts(source, sourceComponents);
+        var prepared = PrepareGeoJsonGeometry(source);
+        var preparedComponents = new List<Polygon>();
+        CollectPolygonParts(prepared, preparedComponents);
+
+        if (prepared.IsEmpty || !prepared.IsValid ||
+            preparedComponents.Count != sourceComponents.Count ||
+            preparedComponents.Sum(polygon => polygon.NumInteriorRings) !=
+            sourceComponents.Sum(polygon => polygon.NumInteriorRings))
+            throw new InvalidOperationException("Serialization self-test failed: Douala precision handling invalidated or removed a component.");
+
+        var seed = GeometryFactory.CreatePoint(new Coordinate(
+            target.GetProperty("lon").GetDouble(), target.GetProperty("lat").GetDouble()));
+        if (!prepared.Covers(seed))
+            throw new InvalidOperationException("Serialization self-test failed: Douala no longer covers its selected city.");
+
+        var cellById = cells.ToDictionary(cell => cell.GetProperty("id").GetInt64());
+        var neighborIds = document.RootElement.GetProperty("edges").EnumerateArray()
+            .Where(edge => edge.GetProperty("a").GetInt64() == doualaId ||
+                           edge.GetProperty("b").GetInt64() == doualaId)
+            .Select(edge => edge.GetProperty("a").GetInt64() == doualaId
+                ? edge.GetProperty("b").GetInt64()
+                : edge.GetProperty("a").GetInt64())
+            .Distinct()
             .ToArray();
+        if (neighborIds.Length == 0)
+            throw new InvalidOperationException("Serialization self-test failed: Douala has no source adjacencies to check.");
 
-        if (polygonParts.Length == 1)
-            return new { type = "Polygon", coordinates = PolygonCoordinates(polygonParts[0]) };
+        foreach (var neighborId in neighborIds)
+        {
+            var neighbor = ParseGeoJsonGeometry(cellById[neighborId].GetProperty("geometry"))
+                ?? throw new InvalidOperationException($"Serialization self-test failed: neighbor {neighborId} has no polygon geometry.");
+            if (!ShareBoundarySegment(prepared, neighbor))
+                throw new InvalidOperationException($"Serialization self-test failed: Douala lost its source adjacency with cell {neighborId}.");
+        }
 
-        if (polygonParts.Length > 1)
-            return new
-            {
-                type = "MultiPolygon",
-                coordinates = polygonParts.Select(PolygonCoordinates).ToArray()
-            };
-
-        return null;
+        Console.WriteLine($"GeoJSON precision self-test: Douala is valid, covers its seed, retains {preparedComponents.Count} components and {neighborIds.Length} source adjacencies.");
     }
 
     static async Task ApplyMissingIslandPatchesAsync(

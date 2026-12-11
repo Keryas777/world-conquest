@@ -47,6 +47,7 @@ jobs:
           frontier_only=false
           global_only=false
           source_network_only=false
+          source_network_targeted_only=false
           if [[ "${{ github.event_name }}" == "pull_request" || "${{ github.event_name }}" == "push" ]]; then
             if [[ "${{ github.event_name }}" == "pull_request" ]]; then
               changed="$(git diff-tree --no-commit-id --name-only -r "${{ github.event.pull_request.head.sha }}")"
@@ -62,14 +63,20 @@ jobs:
             elif [[ -n "$changed" ]] && ! echo "$changed" | grep -Ev '^(tools/CitySelection/(GlobalFrontierLab|GlobalFrontierReconstruction|VoronoiLab|Program)\.cs|tools/CitySelection/global-frontier-mobile\.test\.cjs|docs/global-frontier-lab\.html|docs/global-frontier-audit\.md|\.github/workflows/city-selection-lab\.yml)$' >/dev/null; then
               global_only=true
             fi
-            if [[ -n "$changed" ]] && ! echo "$changed" | grep -Ev '^(tools/CitySelection/(GlobalFrontierLab|GlobalFrontierReconstruction|Program)\.cs|\.github/workflows/city-selection-lab\.yml|docs/global-frontier-audit\.md)$' >/dev/null; then
+            if [[ -n "$changed" ]] && ! echo "$changed" | grep -Ev '^(tools/CitySelection/(GlobalFrontierLab|GlobalFrontierReconstruction|VoronoiLab|Program)\.cs|\.github/workflows/city-selection-lab\.yml|docs/global-frontier-audit\.md)$' >/dev/null; then
               source_network_only=true
+            fi
+            if [[ -n "$changed" ]] &&
+              ! echo "$changed" | grep -Ev '^(tools/CitySelection/(GlobalFrontierLab|GlobalFrontierReconstruction|VoronoiLab|Program)\.cs|\.github/workflows/city-selection-lab\.yml|docs/global-frontier-audit\.md)$' >/dev/null &&
+              echo "$changed" | grep -q '^tools/CitySelection/VoronoiLab\.cs$'; then
+              source_network_targeted_only=true
             fi
           fi
           echo "c4_only=$c4_only" >> "$GITHUB_OUTPUT"
           echo "frontier_only=$frontier_only" >> "$GITHUB_OUTPUT"
           echo "global_only=$global_only" >> "$GITHUB_OUTPUT"
           echo "source_network_only=$source_network_only" >> "$GITHUB_OUTPUT"
+          echo "source_network_targeted_only=$source_network_targeted_only" >> "$GITHUB_OUTPUT"
           echo "C4-only mode: $c4_only"
           echo "Frontier-only mode: $frontier_only"
       - name: Validate global viewer JavaScript
@@ -96,8 +103,12 @@ jobs:
       - name: Run global frontier screening and reconstruction
         if: steps.scope.outputs.global_only == 'true' && steps.scope.outputs.source_network_only != 'true'
         run: dotnet run --project tools/CitySelection/CitySelection.csproj --configuration Release -- --global-frontier-only
+      - name: Run targeted serializer and source-mask diagnostics
+        if: steps.scope.outputs.global_only == 'true' && steps.scope.outputs.source_network_only == 'true' && steps.scope.outputs.source_network_targeted_only == 'true'
+        timeout-minutes: 25
+        run: dotnet run --project tools/CitySelection/CitySelection.csproj --configuration Release -- --global-frontier-source-network-targeted-only
       - name: Run source network polygonization audit only
-        if: steps.scope.outputs.global_only == 'true' && steps.scope.outputs.source_network_only == 'true'
+        if: steps.scope.outputs.global_only == 'true' && steps.scope.outputs.source_network_only == 'true' && steps.scope.outputs.source_network_targeted_only != 'true'
         timeout-minutes: 25
         run: dotnet run --project tools/CitySelection/CitySelection.csproj --configuration Release -- --global-frontier-source-network-only
       - name: Run full city-selection experiments

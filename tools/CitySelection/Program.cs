@@ -111,6 +111,7 @@ static class Program
 
             File.Copy(publishedGraph, localGraph, overwrite: true);
             GlobalFrontierLab.RunSelfTests();
+            VoronoiLab.RunSerializationSelfTests();
             await GlobalFrontierLab.GenerateAsync(outDir, sourceNetworkOnly: true, sourceNetworkTargetedOnly: true);
             return;
         }

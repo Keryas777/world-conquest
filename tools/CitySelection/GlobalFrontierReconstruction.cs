@@ -1449,7 +1449,7 @@ static partial class GlobalFrontierLab
             territoryMaskUnionAreaKm2 = SphericalAreaKm2(sourceMaskUnion),
             territoryMaskOverlapAreaSumKm2 = Math.Max(0, sourceMaskAreaSum - SphericalAreaKm2(sourceMaskUnion)),
             territoryMaskOverlapPairCount = sourceMaskOverlapPairs.Length,
-            largestTerritoryMaskOverlaps = sourceMaskOverlapPairs.Take(100),
+            largestTerritoryMaskOverlaps = sourceMaskOverlapPairs,
             territoryMaskUnionComponents = PolygonComponentCount(sourceMaskUnion),
             territoryMaskUnionInteriorRings = PolygonHoleCount(sourceMaskUnion),
             sourceCellAreaSumKm2 = sourceCellAreaSum,
