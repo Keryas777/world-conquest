@@ -1146,8 +1146,10 @@ static class VoronoiLab
 
     public static async Task RunTerritorySourceProvenanceAuditAsync(string outDir)
     {
-        var started = Stopwatch.StartNew();
-        var wanted = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        var total = Stopwatch.StartNew();
+        const double adjacencyLengthFloorDegrees = 1e-6;
+        const double areaReportFloorKm2 = 1e-9;
+        var focusedCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             "SL", "SO", "KR", "RU", "XC", "CM"
         };
@@ -1158,25 +1160,49 @@ static class VoronoiLab
             "ne_10m_admin_0_map_subunits.geojson",
             "ne_10m_admin_0_scale_rank_minor_islands.geojson"
         };
+        var disputedFile = "ne_10m_admin_0_disputed_areas.geojson";
         var cacheDir = Path.Combine("data", "raw", "natural-earth");
         Directory.CreateDirectory(cacheDir);
+
+        var graphPath = Path.Combine("docs", "voronoi-graph.json");
+        using var graphDocument = JsonDocument.Parse(await File.ReadAllBytesAsync(graphPath));
+        var cells = graphDocument.RootElement.GetProperty("cells").EnumerateArray().ToArray();
+        var cities = cells.Select(cell => new City(
+            cell.GetProperty("id").GetInt64(),
+            cell.GetProperty("name").GetString() ?? "",
+            cell.GetProperty("country").GetString() ?? "",
+            cell.GetProperty("lat").GetDouble(),
+            cell.GetProperty("lon").GetDouble(),
+            cell.TryGetProperty("population", out var population) ? population.GetInt64() : 0L)).ToArray();
+        var territoryByCityId = cells.ToDictionary(
+            cell => cell.GetProperty("id").GetInt64(),
+            cell => cell.GetProperty("territoryCode").GetString() ?? "");
+        var wanted = territoryByCityId.Values
+            .Where(code => !string.IsNullOrWhiteSpace(code))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (cells.Length != 9895 || wanted.Count != 243)
+            throw new InvalidOperationException(
+                $"Territory provenance expected 9,895 graph cells and 243 territories; found {cells.Length} and {wanted.Count}.");
+
         var allParts = CreateLayerMap(wanted, sources);
         var noPostalParts = wanted.ToDictionary(code => code, _ => new List<Geometry>(), StringComparer.OrdinalIgnoreCase);
-        var featureAudit = new List<object>();
+        var targetFeatureAudit = new List<object>();
         var sourceHashes = new List<object>();
+        using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(2) };
 
         static string? ReadString(JsonElement properties, string key) =>
             properties.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String
                 ? value.GetString()
                 : null;
 
+        var sourceRead = Stopwatch.StartNew();
         foreach (var fileName in sources)
         {
             var path = Path.Combine(cacheDir, fileName);
             if (!File.Exists(path))
             {
                 var url = "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/" + fileName;
-                var bytes = await new HttpClient().GetByteArrayAsync(url);
+                var bytes = await http.GetByteArrayAsync(url);
                 await File.WriteAllBytesAsync(path, bytes);
             }
 
@@ -1208,13 +1234,15 @@ static class VoronoiLab
                         noPostalParts[code].Add(geometry);
                 }
 
+                var focusedMatches = codes.Where(focusedCodes.Contains).ToArray();
+                if (focusedMatches.Length == 0) continue;
                 var envelope = geometry.EnvelopeInternal;
-                featureAudit.Add(new
+                targetFeatureAudit.Add(new
                 {
                     source = fileName,
                     featureId = feature.TryGetProperty("id", out var id) ? id.ToString() : null,
-                    matchedTerritories = codes,
-                    matchedWithoutPostalFallback = codes.Where(c => codesWithoutPostal.Contains(c)).ToArray(),
+                    matchedTerritories = focusedMatches,
+                    matchedWithoutPostalFallback = focusedMatches.Where(c => codesWithoutPostal.Contains(c)).ToArray(),
                     properties = new
                     {
                         name = ReadString(properties, "NAME"),
@@ -1237,16 +1265,16 @@ static class VoronoiLab
 
             Console.WriteLine(
                 $"Territory provenance: {fileName}, {matched:N0} relevant features, " +
-                $"{started.Elapsed.TotalSeconds:F1}s elapsed.");
+                $"{sourceRead.Elapsed.TotalSeconds:F1}s elapsed.");
         }
 
         Geometry? crimeaOverride = null;
-        var disputedFile = "ne_10m_admin_0_disputed_areas.geojson";
+        var westernSaharaCandidates = new List<Geometry>();
         var disputedPath = Path.Combine(cacheDir, disputedFile);
         if (!File.Exists(disputedPath))
         {
             var url = "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/" + disputedFile;
-            var bytes = await new HttpClient().GetByteArrayAsync(url);
+            var bytes = await http.GetByteArrayAsync(url);
             await File.WriteAllBytesAsync(disputedPath, bytes);
         }
 
@@ -1262,122 +1290,333 @@ static class VoronoiLab
             foreach (var feature in disputedDocument.RootElement.GetProperty("features").EnumerateArray())
             {
                 var properties = feature.GetProperty("properties");
-                var names = new[]
-                {
-                    ReadString(properties, "NAME"),
-                    ReadString(properties, "NAME_LONG"),
-                    ReadString(properties, "SUBUNIT"),
-                    ReadString(properties, "BRK_NAME")
-                };
-                if (!names.Any(name => string.Equals(name, "Crimea", StringComparison.OrdinalIgnoreCase)))
-                    continue;
+                var name = ReadString(properties, "NAME");
+                var nameLong = ReadString(properties, "NAME_LONG");
+                var subunit = ReadString(properties, "SUBUNIT");
+                var breakName = ReadString(properties, "BRK_NAME");
+                var nameSort = ReadString(properties, "NAME_SORT");
+                var isoA2Eh = ReadString(properties, "ISO_A2_EH");
                 var geometry = ParseGeoJsonGeometry(feature.GetProperty("geometry"));
-                if (geometry is not null && !geometry.IsEmpty)
+                if (geometry is null || geometry.IsEmpty) continue;
+
+                if (new[] { name, nameLong, subunit, breakName }
+                    .Any(value => string.Equals(value, "Crimea", StringComparison.OrdinalIgnoreCase)))
                     crimeaOverride = geometry;
+
+                if (string.Equals(isoA2Eh, "EH", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(nameSort, "Western Sahara", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(breakName, "W. Sahara", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(nameLong, "Western Sahara", StringComparison.OrdinalIgnoreCase))
+                    westernSaharaCandidates.Add(geometry);
             }
         }
-
         if (crimeaOverride is null)
             throw new InvalidOperationException("Territory provenance audit could not find the Natural Earth Crimea override.");
+        if (wanted.Contains("EH") && westernSaharaCandidates.Count == 0)
+            throw new InvalidOperationException("Territory provenance audit could not find the Natural Earth Western Sahara source geometries.");
 
         Geometry Union(IEnumerable<Geometry> geometries)
         {
             var parts = geometries.Where(geometry => !geometry.IsEmpty).ToArray();
             if (parts.Length == 0) return GeometryFactory.CreatePolygon();
             Geometry merged;
-            try
-            {
-                merged = UnaryUnionOp.Union(parts);
-            }
-            catch
-            {
-                merged = UnaryUnionOp.Union(parts.Select(geometry => geometry.Buffer(0)).ToArray());
-            }
+            try { merged = UnaryUnionOp.Union(parts); }
+            catch { merged = UnaryUnionOp.Union(parts.Select(geometry => geometry.Buffer(0)).ToArray()); }
             return merged.IsValid ? merged : merged.Buffer(0);
         }
 
-        var allMasks = new Dictionary<string, Geometry>(StringComparer.OrdinalIgnoreCase);
-        var firstResolvedMasks = new Dictionary<string, Geometry>(StringComparer.OrdinalIgnoreCase);
-        var noPostalMasks = new Dictionary<string, Geometry>(StringComparer.OrdinalIgnoreCase);
-        foreach (var code in wanted)
+        Geometry Difference(Geometry left, Geometry right)
         {
-            allMasks[code] = Union(sources.SelectMany(source => allParts[code][source]));
-            var firstLayer = sources.FirstOrDefault(source => allParts[code][source].Count > 0);
-            firstResolvedMasks[code] = firstLayer is null
-                ? GeometryFactory.CreatePolygon()
-                : Union(allParts[code][firstLayer]);
-            noPostalMasks[code] = Union(noPostalParts[code]);
+            try
+            {
+                var result = left.Difference(right);
+                return result.IsValid ? result : result.Buffer(0);
+            }
+            catch
+            {
+                var result = left.Buffer(0).Difference(right.Buffer(0));
+                return result.IsValid ? result : result.Buffer(0);
+            }
         }
 
-        // Match the explicit World Conquest override used by the current loader.
-        allMasks["XC"] = crimeaOverride;
-        firstResolvedMasks["XC"] = crimeaOverride;
-        noPostalMasks["XC"] = crimeaOverride;
+        Dictionary<string, Geometry> BuildMasks(
+            Func<string, IEnumerable<Geometry>> getParts,
+            Func<string, string?> firstLayer)
+        {
+            var masks = new Dictionary<string, Geometry>(StringComparer.OrdinalIgnoreCase);
+            foreach (var code in wanted.OrderBy(value => value, StringComparer.Ordinal))
+                masks[code] = Union(getParts(code));
+
+            if (wanted.Contains("XC"))
+                masks["XC"] = crimeaOverride;
+            if (wanted.Contains("EH"))
+            {
+                masks["EH"] = Union(westernSaharaCandidates);
+                if (masks.TryGetValue("MA", out var morocco))
+                    masks["MA"] = Difference(morocco, masks["EH"]);
+            }
+            return masks;
+        }
+
+        var currentMasks = BuildMasks(
+            code => sources.SelectMany(source => allParts[code][source]),
+            _ => null);
+        var firstResolvedMasks = BuildMasks(
+            code =>
+            {
+                var layer = sources.FirstOrDefault(source => allParts[code][source].Count > 0);
+                return layer is null ? Array.Empty<Geometry>() : allParts[code][layer];
+            },
+            code => sources.FirstOrDefault(source => allParts[code][source].Count > 0));
+        var noPostalMasks = BuildMasks(
+            code => noPostalParts[code],
+            _ => null);
+        var canonicalCandidateMasks = new Dictionary<string, Geometry>(noPostalMasks, StringComparer.OrdinalIgnoreCase);
+        if (canonicalCandidateMasks.TryGetValue("RU", out var russia) &&
+            canonicalCandidateMasks.TryGetValue("XC", out var crimea))
+            canonicalCandidateMasks["RU"] = Difference(russia, crimea);
+
+        // Reapply the existing, explicitly enumerated GeoNames island patches to each
+        // experimental copy so city coverage is compared on equal terms.
+        string TerritoryCode(City city) => territoryByCityId[city.Id];
+        foreach (var masks in new[] { currentMasks, firstResolvedMasks, noPostalMasks, canonicalCandidateMasks })
+            await ApplyMissingIslandPatchesAsync(http, masks, cities, TerritoryCode);
+        Console.WriteLine(
+            $"Territory provenance: 243-mask variants and existing island patches ready, " +
+            $"{sourceRead.Elapsed.TotalSeconds:F1}s after source-read start.");
 
         object MaskSummary(string variant, IReadOnlyDictionary<string, Geometry> masks)
         {
-            var territories = masks.OrderBy(pair => pair.Key, StringComparer.Ordinal).Select(pair =>
+            var territoryMetrics = new List<object>();
+            var uncoveredSeeds = new List<object>();
+            var missingCodes = wanted.Where(code => !masks.ContainsKey(code) || masks[code].IsEmpty).OrderBy(code => code).ToArray();
+            var invalidCodes = new List<string>();
+            var components = 0;
+            var holes = 0;
+            var areaSum = 0.0;
+            foreach (var code in wanted.OrderBy(value => value, StringComparer.Ordinal))
             {
+                if (!masks.TryGetValue(code, out var mask)) continue;
                 var polygons = new List<Polygon>();
-                CollectPolygonParts(pair.Value, polygons);
-                var envelope = pair.Value.EnvelopeInternal;
-                return new
+                CollectPolygonParts(mask, polygons);
+                components += polygons.Count;
+                holes += polygons.Sum(polygon => polygon.NumInteriorRings);
+                areaSum += GeometryAreaKm2(mask);
+                if (!mask.IsValid) invalidCodes.Add(code);
+
+                var missingCityIds = new List<long>();
+                foreach (var cell in cells)
                 {
-                    territoryCode = pair.Key,
-                    areaKm2 = GeometryAreaKm2(pair.Value),
+                    if (!string.Equals(territoryByCityId[cell.GetProperty("id").GetInt64()], code, StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    var point = GeometryFactory.CreatePoint(new Coordinate(
+                        cell.GetProperty("lon").GetDouble(), cell.GetProperty("lat").GetDouble()));
+                    if (mask.Covers(point)) continue;
+                    var id = cell.GetProperty("id").GetInt64();
+                    missingCityIds.Add(id);
+                    uncoveredSeeds.Add(new
+                    {
+                        id,
+                        name = cell.GetProperty("name").GetString(),
+                        territoryCode = code,
+                        lon = point.X,
+                        lat = point.Y,
+                        distanceDegrees = mask.IsEmpty ? double.PositiveInfinity : mask.Distance(point)
+                    });
+                }
+
+                var envelope = mask.EnvelopeInternal;
+                territoryMetrics.Add(new
+                {
+                    territoryCode = code,
+                    areaKm2 = GeometryAreaKm2(mask),
                     componentCount = polygons.Count,
                     holeCount = polygons.Sum(polygon => polygon.NumInteriorRings),
-                    valid = pair.Value.IsValid,
-                    bounds = new { minX = envelope.MinX, minY = envelope.MinY, maxX = envelope.MaxX, maxY = envelope.MaxY },
-                    firstResolvedLayer = pair.Key == "XC" ? "disputed-areas override" :
-                        sources.FirstOrDefault(source => allParts[pair.Key][source].Count > 0)
-                };
-            }).ToArray();
+                    valid = mask.IsValid,
+                    firstResolvedLayer = code == "XC" ? "disputed-areas override" :
+                        code == "EH" ? "disputed-areas union override" :
+                        sources.FirstOrDefault(source => allParts[code][source].Count > 0),
+                    uncoveredCitySeedCount = missingCityIds.Count,
+                    uncoveredCitySeedIds = missingCityIds,
+                    bounds = mask.IsEmpty ? null : new
+                    {
+                        minX = envelope.MinX, minY = envelope.MinY, maxX = envelope.MaxX, maxY = envelope.MaxY
+                    }
+                });
+            }
 
-            var pairs = new[] { ("SL", "SO"), ("KR", "RU"), ("KR", "XC"), ("RU", "XC") }
-                .Select(pair =>
+            var overlaps = new List<object>();
+            var exactAdjacencies = new List<string>();
+            var toleranceOnlyAdjacencies = new List<string>();
+            var codes = masks.Keys.OrderBy(code => code, StringComparer.Ordinal).ToArray();
+            for (var i = 0; i < codes.Length; i++)
+            {
+                var a = masks[codes[i]];
+                if (a.IsEmpty) continue;
+                for (var j = i + 1; j < codes.Length; j++)
                 {
-                    var a = masks[pair.Item1];
-                    var b = masks[pair.Item2];
+                    var b = masks[codes[j]];
+                    if (b.IsEmpty || !a.EnvelopeInternal.Intersects(b.EnvelopeInternal)) continue;
+
                     Geometry overlap;
                     try { overlap = a.Intersection(b); }
                     catch { overlap = a.Buffer(0).Intersection(b.Buffer(0)); }
-                    var envelope = overlap.EnvelopeInternal;
-                    var centroid = overlap.IsEmpty ? null : overlap.Centroid;
-                    return new
+                    if (!overlap.IsEmpty && overlap.Area > 0)
                     {
-                        a = pair.Item1,
-                        b = pair.Item2,
-                        overlapKm2 = GeometryAreaKm2(overlap),
-                        overlapComponentCount = CountPolygonParts(overlap),
-                        overlapBounds = overlap.IsEmpty ? null : new
+                        var envelope = overlap.EnvelopeInternal;
+                        overlaps.Add(new
                         {
-                            minX = envelope.MinX, minY = envelope.MinY, maxX = envelope.MaxX, maxY = envelope.MaxY
-                        },
-                        overlapCentroid = centroid is null || centroid.IsEmpty ? null : new[] { centroid.X, centroid.Y }
-                    };
-                }).ToArray();
-            return new { variant, territories, pairs };
+                            a = codes[i],
+                            b = codes[j],
+                            areaKm2 = GeometryAreaKm2(overlap),
+                            areaDegrees2 = overlap.Area,
+                            bounds = new
+                            {
+                                minX = envelope.MinX, minY = envelope.MinY, maxX = envelope.MaxX, maxY = envelope.MaxY
+                            },
+                            centroid = overlap.Centroid.IsEmpty
+                                ? null
+                                : new[] { overlap.Centroid.X, overlap.Centroid.Y }
+                        });
+                    }
+
+                    var pairKey = codes[i] + "-" + codes[j];
+                    try
+                    {
+                        var exactBoundary = a.Boundary.Intersection(b.Boundary);
+                        if (!exactBoundary.IsEmpty && exactBoundary.Length > adjacencyLengthFloorDegrees)
+                            exactAdjacencies.Add(pairKey);
+                        else if (ShareBoundarySegment(a, b))
+                            toleranceOnlyAdjacencies.Add(pairKey);
+                    }
+                    catch
+                    {
+                        if (ShareBoundarySegment(a, b))
+                            toleranceOnlyAdjacencies.Add(pairKey);
+                    }
+                }
+            }
+
+            overlaps.Sort((left, right) =>
+            {
+                var leftArea = (double)left.GetType().GetProperty("areaKm2")!.GetValue(left)!;
+                var rightArea = (double)right.GetType().GetProperty("areaKm2")!.GetValue(right)!;
+                return rightArea.CompareTo(leftArea);
+            });
+            var worldUnion = Union(masks.Values);
+            var worldPolygons = new List<Polygon>();
+            CollectPolygonParts(worldUnion, worldPolygons);
+
+            var changesVsCurrent = new List<object>();
+            if (!ReferenceEquals(masks, currentMasks))
+            {
+                foreach (var code in wanted.OrderBy(value => value, StringComparer.Ordinal))
+                {
+                    var source = currentMasks[code];
+                    var rebuilt = masks[code];
+                    var gained = Difference(rebuilt, source);
+                    var lost = Difference(source, rebuilt);
+                    var gainedArea = GeometryAreaKm2(gained);
+                    var lostArea = GeometryAreaKm2(lost);
+                    if (gainedArea <= areaReportFloorKm2 && lostArea <= areaReportFloorKm2 &&
+                        rebuilt.NumGeometries == source.NumGeometries &&
+                        rebuilt.NumPoints == source.NumPoints)
+                        continue;
+
+                    object? Bounds(Geometry geometry)
+                    {
+                        if (geometry.IsEmpty) return null;
+                        var bounds = geometry.EnvelopeInternal;
+                        return new
+                        {
+                            minX = bounds.MinX, minY = bounds.MinY, maxX = bounds.MaxX, maxY = bounds.MaxY
+                        };
+                    }
+
+                    var rebuiltParts = new List<Polygon>();
+                    CollectPolygonParts(rebuilt, rebuiltParts);
+                    changesVsCurrent.Add(new
+                    {
+                        territoryCode = code,
+                        gainedAreaKm2 = gainedArea,
+                        lostAreaKm2 = lostArea,
+                        netAreaDeltaKm2 = GeometryAreaKm2(rebuilt) - GeometryAreaKm2(source),
+                        sourceComponents = CountPolygonParts(source),
+                        rebuiltComponents = rebuiltParts.Count,
+                        gainedBounds = Bounds(gained),
+                        lostBounds = Bounds(lost)
+                    });
+                }
+            }
+
+            return new
+            {
+                variant,
+                territoryCount = masks.Count,
+                emptyTerritoryCount = missingCodes.Length,
+                emptyTerritoryCodes = missingCodes,
+                invalidTerritoryCodes = invalidCodes,
+                sourceMaskComponents = components,
+                sourceMaskInteriorRings = holes,
+                sourceMaskAreaSumKm2 = areaSum,
+                sourceMaskUnionAreaKm2 = GeometryAreaKm2(worldUnion),
+                sourceMaskOverlapExcessAreaKm2 = areaSum - GeometryAreaKm2(worldUnion),
+                pairwiseOverlapAreaSumKm2 = overlaps.Sum(item =>
+                    (double)item.GetType().GetProperty("areaKm2")!.GetValue(item)!),
+                overlapPairCount = overlaps.Count,
+                overlaps,
+                exactAdjacencyCount = exactAdjacencies.Count,
+                exactAdjacencies,
+                toleranceOnlyAdjacencyCount = toleranceOnlyAdjacencies.Count,
+                toleranceOnlyAdjacencies,
+                unionComponentCount = worldPolygons.Count,
+                unionInteriorRingCount = worldPolygons.Sum(polygon => polygon.NumInteriorRings),
+                uncoveredCitySeedCount = uncoveredSeeds.Count,
+                uncoveredCitySeeds = uncoveredSeeds,
+                territoryMetrics,
+                changesVsCurrentMergeAll = changesVsCurrent
+            };
         }
+
+        var variantsStarted = Stopwatch.StartNew();
+        var variants = new[]
+        {
+            MaskSummary("current-merge-all-layers", currentMasks),
+            MaskSummary("historical-first-resolved-layer", firstResolvedMasks),
+            MaskSummary("merge-all-without-POSTAL-fallback", noPostalMasks),
+            MaskSummary("no-POSTAL-plus-Crimea-exclusive-from-RU", canonicalCandidateMasks)
+        };
+        Console.WriteLine(
+            $"Territory provenance: four 243-territory audits completed in " +
+            $"{variantsStarted.Elapsed.TotalSeconds:F1}s.");
 
         var report = new
         {
-            schemaVersion = 1,
+            schemaVersion = 2,
             generatedAtUtc = DateTime.UtcNow,
-            provenanceScope = "Current Natural Earth master snapshot fetched by this CI run; historical source archives for the August 2026 graph were not available in the repository.",
+            provenanceScope = "Natural Earth master files whose latest path commits at the audit date were 2022 commits; hashes are recorded for the fetched source bytes. Historical inputs were not pinned by the original generator.",
+            historicalStaticSourceCommits = new
+            {
+                countriesIso = "9380cca83db5f9aef52d5e762765100745f84b27",
+                mapUnits = "117488dc884bad03366ff727eca013e434615127",
+                mapSubunits = "117488dc884bad03366ff727eca013e434615127",
+                minorIslands = "117488dc884bad03366ff727eca013e434615127",
+                disputedAreas = "117488dc884bad03366ff727eca013e434615127"
+            },
             sourceUrls = sources.Select(file =>
                 "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/" + file)
                 .Append("https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/" + disputedFile),
             sourceHashes,
             sourceLayers = sources,
-            variants = new[]
-            {
-                MaskSummary("current-merge-all-layers", allMasks),
-                MaskSummary("historical-first-resolved-layer", firstResolvedMasks),
-                MaskSummary("merge-all-without-POSTAL-fallback", noPostalMasks)
-            },
-            matchedFeatures = featureAudit,
-            elapsedSeconds = started.Elapsed.TotalSeconds,
+            cellCount = cells.Length,
+            territoryCount = wanted.Count,
+            areaMethod = "Spherical cylindrical equal-area ring integral; longitude is unwrapped at the antimeridian.",
+            overlapDefinition = "Positive-area intersections only; exact boundary adjacencies require shared boundary length > 1e-6 degrees. Tolerance-only adjacencies use the existing 1e-5-degree boundary buffer predicate.",
+            variants,
+            matchedFocusedFeatures = targetFeatureAudit,
+            sourceReadMilliseconds = sourceRead.ElapsedMilliseconds,
+            variantAuditMilliseconds = variantsStarted.ElapsedMilliseconds,
+            elapsedSeconds = total.Elapsed.TotalSeconds,
             processWorkingSetBytes = Process.GetCurrentProcess().WorkingSet64
         };
 
@@ -1385,63 +1624,8 @@ static class VoronoiLab
         var outputPath = Path.Combine(outDir, "global-frontier-territory-source-provenance.json");
         await File.WriteAllTextAsync(outputPath, JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }));
         Console.WriteLine(
-            $"Territory provenance audit saved: {outputPath}; {featureAudit.Count} matched feature records, " +
-            $"{started.Elapsed.TotalSeconds:F1}s, working set={Process.GetCurrentProcess().WorkingSet64:N0} bytes.");
-    }
-
-    static Dictionary<string, Dictionary<string, List<Geometry>>> CreateLayerMap(
-        IEnumerable<string> territoryCodes,
-        IEnumerable<string> sources) =>
-        territoryCodes.ToDictionary(
-            code => code,
-            _ => sources.ToDictionary(source => source, _ => new List<Geometry>(), StringComparer.Ordinal),
-            StringComparer.OrdinalIgnoreCase);
-
-    static int CountPolygonParts(Geometry geometry)
-    {
-        var polygons = new List<Polygon>();
-        CollectPolygonParts(geometry, polygons);
-        return polygons.Count;
-    }
-
-    static double GeometryAreaKm2(Geometry geometry)
-    {
-        var polygons = new List<Polygon>();
-        CollectPolygonParts(geometry, polygons);
-        return polygons.Sum(polygon =>
-        {
-            var area = RingAreaKm2((LinearRing)polygon.ExteriorRing);
-            for (var i = 0; i < polygon.NumInteriorRings; i++)
-                area -= RingAreaKm2((LinearRing)polygon.GetInteriorRingN(i));
-            return Math.Max(0, area);
-        });
-    }
-
-    static double RingAreaKm2(LinearRing ring)
-    {
-        const double earthRadiusKm = 6371.0088;
-        var coordinates = ring.Coordinates;
-        if (coordinates.Length < 4) return 0;
-        var longitudes = new double[coordinates.Length];
-        longitudes[0] = coordinates[0].X;
-        for (var i = 1; i < coordinates.Length; i++)
-        {
-            var longitude = coordinates[i].X;
-            while (longitude - longitudes[i - 1] > 180) longitude -= 360;
-            while (longitude - longitudes[i - 1] < -180) longitude += 360;
-            longitudes[i] = longitude;
-        }
-
-        var twiceArea = 0.0;
-        for (var i = 0; i < coordinates.Length - 1; i++)
-        {
-            var x1 = earthRadiusKm * longitudes[i] * Math.PI / 180.0;
-            var x2 = earthRadiusKm * longitudes[i + 1] * Math.PI / 180.0;
-            var y1 = earthRadiusKm * Math.Sin(coordinates[i].Y * Math.PI / 180.0);
-            var y2 = earthRadiusKm * Math.Sin(coordinates[i + 1].Y * Math.PI / 180.0);
-            twiceArea += x1 * y2 - x2 * y1;
-        }
-        return Math.Abs(twiceArea) / 2.0;
+            $"Territory provenance audit saved: {outputPath}; {targetFeatureAudit.Count} focused feature records, " +
+            $"{total.Elapsed.TotalSeconds:F1}s, working set={Process.GetCurrentProcess().WorkingSet64:N0} bytes.");
     }
 
     static IEnumerable<string> ReadTerritoryCodes(
