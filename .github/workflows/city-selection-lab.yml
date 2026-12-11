@@ -139,6 +139,7 @@ jobs:
           test -f data/generated/city-selection/global-frontier-reconstruction-summary.json && cp data/generated/city-selection/global-frontier-reconstruction-summary.json data/generated/global-frontier-preview/global-frontier-reconstruction-summary.json || true
           test -f data/generated/city-selection/global-frontier-source-network-audit.json && cp data/generated/city-selection/global-frontier-source-network-audit.json data/generated/global-frontier-preview/global-frontier-source-network-audit.json || true
           test -f data/generated/city-selection/global-frontier-source-network-targeted-audit.json && cp data/generated/city-selection/global-frontier-source-network-targeted-audit.json data/generated/global-frontier-preview/global-frontier-source-network-targeted-audit.json || true
+          test -f data/generated/city-selection/global-frontier-territory-source-provenance.json && cp data/generated/city-selection/global-frontier-territory-source-provenance.json data/generated/global-frontier-preview/global-frontier-territory-source-provenance.json || true
           cp data/generated/city-selection/global-frontier-reconstruction-*.geojson data/generated/global-frontier-preview/ 2>/dev/null || true
       - name: Test global viewer on Playwright WebKit mobile
         if: success() && github.event_name == 'pull_request' && steps.scope.outputs.global_only == 'true' && steps.scope.outputs.source_network_only != 'true'
