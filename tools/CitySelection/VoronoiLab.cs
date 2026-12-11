@@ -1628,6 +1628,61 @@ static class VoronoiLab
             $"{total.Elapsed.TotalSeconds:F1}s, working set={Process.GetCurrentProcess().WorkingSet64:N0} bytes.");
     }
 
+    static Dictionary<string, Dictionary<string, List<Geometry>>> CreateLayerMap(
+        IEnumerable<string> territoryCodes,
+        IEnumerable<string> sources) =>
+        territoryCodes.ToDictionary(
+            code => code,
+            _ => sources.ToDictionary(source => source, _ => new List<Geometry>(), StringComparer.Ordinal),
+            StringComparer.OrdinalIgnoreCase);
+
+    static int CountPolygonParts(Geometry geometry)
+    {
+        var polygons = new List<Polygon>();
+        CollectPolygonParts(geometry, polygons);
+        return polygons.Count;
+    }
+
+    static double GeometryAreaKm2(Geometry geometry)
+    {
+        var polygons = new List<Polygon>();
+        CollectPolygonParts(geometry, polygons);
+        return polygons.Sum(polygon =>
+        {
+            var area = RingAreaKm2((LinearRing)polygon.ExteriorRing);
+            for (var i = 0; i < polygon.NumInteriorRings; i++)
+                area -= RingAreaKm2((LinearRing)polygon.GetInteriorRingN(i));
+            return Math.Max(0, area);
+        });
+    }
+
+    static double RingAreaKm2(LinearRing ring)
+    {
+        const double earthRadiusKm = 6371.0088;
+        var coordinates = ring.Coordinates;
+        if (coordinates.Length < 4) return 0;
+        var longitudes = new double[coordinates.Length];
+        longitudes[0] = coordinates[0].X;
+        for (var i = 1; i < coordinates.Length; i++)
+        {
+            var longitude = coordinates[i].X;
+            while (longitude - longitudes[i - 1] > 180) longitude -= 360;
+            while (longitude - longitudes[i - 1] < -180) longitude += 360;
+            longitudes[i] = longitude;
+        }
+
+        var twiceArea = 0.0;
+        for (var i = 0; i < coordinates.Length - 1; i++)
+        {
+            var x1 = earthRadiusKm * longitudes[i] * Math.PI / 180.0;
+            var x2 = earthRadiusKm * longitudes[i + 1] * Math.PI / 180.0;
+            var y1 = earthRadiusKm * Math.Sin(coordinates[i].Y * Math.PI / 180.0);
+            var y2 = earthRadiusKm * Math.Sin(coordinates[i + 1].Y * Math.PI / 180.0);
+            twiceArea += x1 * y2 - x2 * y1;
+        }
+        return Math.Abs(twiceArea) / 2.0;
+    }
+
     static IEnumerable<string> ReadTerritoryCodes(
         JsonElement properties,
         IReadOnlySet<string> wanted,
