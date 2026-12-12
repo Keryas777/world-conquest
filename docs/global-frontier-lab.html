@@ -160,7 +160,17 @@
         read('global-frontier-inspection-world-coverage.geojson'),read('global-frontier-inspection-manifest.json'),
         read('global-frontier-city-mask-inventory-before.json'),read('global-frontier-city-mask-inventory.json')]);
       phase13Territories=territories;phase13Topology=topology;
-      phase13Diagnostics={type:'FeatureCollection',features:[...(diagnostics.features||[]),...(cellCoverageGeometry.features||[]),...(worldCoverageGeometry.features||[])]};
+      const cellCoverageFeatures=cellCoverageGeometry.features||[];
+      const worldCoverageFeatures=[...(worldCoverageGeometry.features||[])];
+      if(worldCoverageGeometry.metadata?.geometrySourceFile==='global-frontier-inspection-cell-coverage.geojson'){
+        const layerAliases={'cell-coverage-gained':'world-cell-coverage-gained','cell-coverage-lost':'world-cell-coverage-lost'};
+        for(const feature of cellCoverageFeatures){
+          const sourceLayer=feature.properties?.layer,targetLayer=layerAliases[sourceLayer];
+          if(!targetLayer)continue;
+          worldCoverageFeatures.push({...feature,properties:{...(feature.properties||{}),sourceLayer,layer:targetLayer,category:'world-cell-coverage'}});
+        }
+      }
+      phase13Diagnostics={type:'FeatureCollection',features:[...(diagnostics.features||[]),...cellCoverageFeatures,...worldCoverageFeatures]};
       phase13Manifest=manifest;
       phase13InventoryBefore=new Map((before.cities||[]).map(item=>[Number(item.id),item]));
       phase13InventoryAfter=new Map((after.cities||[]).map(item=>[Number(item.id),item]));

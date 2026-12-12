@@ -1764,84 +1764,53 @@ static partial class VoronoiLab
             territoryDifferenceGeometryCount = perTerritoryCellCoverageDifferences.Count
         });
         var cellCoverageDifferenceTimer = Stopwatch.StartNew();
-        Geometry UnionCoverageGeometries(IEnumerable<Geometry> source)
-        {
-            var parts = source.Where(geometry => !geometry.IsEmpty).ToArray();
-            if (parts.Length == 0) return GeometryFactory.CreatePolygon();
-            var union = UnaryUnionOp.Union(parts);
-            return union.IsValid ? union : union.Buffer(0);
-        }
-
-        var territorialGainGeometries = perTerritoryCellCoverageDifferences
-            .Where(item => item.Layer == "cell-coverage-gained").Select(item => item.Geometry).ToArray();
-        var territorialLossGeometries = perTerritoryCellCoverageDifferences
-            .Where(item => item.Layer == "cell-coverage-lost").Select(item => item.Geometry).ToArray();
-        var gainUnionTimer = Stopwatch.StartNew();
-        await SaveCheckpoint("world-cell-coverage-gain-union-started", new
-        {
-            inputGeometryCount = territorialGainGeometries.Length
-        });
-        var territorialGainUnion = UnionCoverageGeometries(territorialGainGeometries);
-        await SaveCheckpoint("world-cell-coverage-gain-union-complete", new
-        {
-            componentCount = CountPolygonParts(territorialGainUnion),
-            areaKm2 = GeometryAreaKm2(territorialGainUnion),
-            elapsedMilliseconds = gainUnionTimer.ElapsedMilliseconds
-        });
-        var lossUnionTimer = Stopwatch.StartNew();
-        await SaveCheckpoint("world-cell-coverage-loss-union-started", new
-        {
-            inputGeometryCount = territorialLossGeometries.Length
-        });
-        var territorialLossUnion = UnionCoverageGeometries(territorialLossGeometries);
-        await SaveCheckpoint("world-cell-coverage-loss-union-complete", new
-        {
-            componentCount = CountPolygonParts(territorialLossUnion),
-            areaKm2 = GeometryAreaKm2(territorialLossUnion),
-            elapsedMilliseconds = lossUnionTimer.ElapsedMilliseconds
-        });
         var sourceMaskPositiveAreaOverlapPairCount = topologyContext.SourceOverlapGeometries.Count;
         var usedTerritoryPartitionedDifference = sourceMaskPositiveAreaOverlapPairCount == 0;
+        var territorialGainGeometries = perTerritoryCellCoverageDifferences
+            .Where(item => item.Layer == "cell-coverage-gained" && !item.Geometry.IsEmpty)
+            .Select(item => item.Geometry).ToArray();
+        var territorialLossGeometries = perTerritoryCellCoverageDifferences
+            .Where(item => item.Layer == "cell-coverage-lost" && !item.Geometry.IsEmpty)
+            .Select(item => item.Geometry).ToArray();
         var worldDifferenceTimer = Stopwatch.StartNew();
         await SaveCheckpoint("world-cell-coverage-global-difference-started", new
         {
             differenceMethod = usedTerritoryPartitionedDifference
-                ? "union-of-per-territory-differences-with-disjoint-mask-partition"
+                ? "sum-of-per-territory-differences-with-disjoint-mask-partition+independent-world-union-area-identity"
                 : "independent-world-union-difference-fallback",
             sourceMaskPositiveAreaOverlapPairCount,
-            territoryGainComponentCount = CountPolygonParts(territorialGainUnion),
-            territoryLossComponentCount = CountPolygonParts(territorialLossUnion)
+            territoryGainGeometryCount = territorialGainGeometries.Length,
+            territoryLossGeometryCount = territorialLossGeometries.Length
         });
         Geometry maskWorldGain;
         Geometry maskWorldLoss;
+        double worldCoverageGainKm2;
+        double worldCoverageLossKm2;
         if (usedTerritoryPartitionedDifference)
         {
-            // Every serialized cell was intersected with exactly one territory mask.
-            // With disjoint source masks, the global differences can be reconstructed
-            // exactly from the already-computed territorial differences. Subtracting
-            // territorial gains from losses accounts for a cell from one territory
-            // covering a gap in another without a world-scale overlay.
-            maskWorldGain = territorialGainUnion.IsEmpty
-                ? GeometryFactory.CreatePolygon()
-                : SafeDifference(territorialGainUnion, sourceMaskUnion);
-            maskWorldLoss = territorialLossUnion.IsEmpty || territorialGainUnion.IsEmpty
-                ? territorialLossUnion
-                : SafeDifference(territorialLossUnion, territorialGainUnion);
+            // With disjoint source masks and territory-clipped cells, territorial differences do not overlap.
+            // Reuse their already-computed areas and retain their geometries as collections; the GeoJSON
+            // viewer reads the persisted per-territory features directly instead of dissolving them again.
+            maskWorldGain = GeometryFactory.CreateGeometryCollection(territorialGainGeometries);
+            maskWorldLoss = GeometryFactory.CreateGeometryCollection(territorialLossGeometries);
+            worldCoverageGainKm2 = perTerritoryCellGainedAreaKm2;
+            worldCoverageLossKm2 = perTerritoryCellLostAreaKm2;
         }
         else
         {
-            // Retain the independent global overlay for any non-exclusive mask variant.
+            // Keep the independent overlay for variants with positive-area source-mask overlaps.
             maskWorldGain = SafeDifference(generatedCellUnion, sourceMaskUnion);
             maskWorldLoss = SafeDifference(sourceMaskUnion, generatedCellUnion);
+            worldCoverageGainKm2 = GeometryAreaKm2(maskWorldGain);
+            worldCoverageLossKm2 = GeometryAreaKm2(maskWorldLoss);
         }
-        var worldCoverageGainKm2 = GeometryAreaKm2(maskWorldGain);
-        var worldCoverageLossKm2 = GeometryAreaKm2(maskWorldLoss);
         var worldAreaDifferenceKm2 = GeometryAreaKm2(sourceMaskUnion) - GeometryAreaKm2(generatedCellUnion);
         var worldAreaIdentityResidualKm2 = Math.Abs(worldAreaDifferenceKm2 - (worldCoverageLossKm2 - worldCoverageGainKm2));
         if (usedTerritoryPartitionedDifference && worldAreaIdentityResidualKm2 > 0.001)
-            throw new InvalidOperationException($"Territory-partitioned cell coverage differs from the independent world-union area check by {worldAreaIdentityResidualKm2:R} km².");
+            throw new InvalidOperationException("Territory-partitioned cell coverage differs from the independent world-union area check by " +
+                worldAreaIdentityResidualKm2.ToString("R", CultureInfo.InvariantCulture) + " km².");
         var coverageDifferenceMethod = usedTerritoryPartitionedDifference
-            ? "union-of-per-territory-differences-with-disjoint-mask-partition"
+            ? "sum-of-per-territory-differences-with-disjoint-mask-partition+independent-world-union-area-identity"
             : "independent-world-union-difference-fallback";
         await SaveCheckpoint("world-cell-coverage-global-difference-complete", new
         {
@@ -1860,6 +1829,7 @@ static partial class VoronoiLab
             areaIdentityResidualKm2 = worldAreaIdentityResidualKm2,
             elapsedMilliseconds = cellCoverageDifferenceTimer.ElapsedMilliseconds
         });
+
         var worldCoveragePath = Path.Combine(outDir, "global-frontier-inspection-world-coverage.geojson");
         var worldCoverageFeatures = new List<object>();
         await SaveCheckpoint("world-cell-coverage-geojson-export-started", new
@@ -1868,14 +1838,14 @@ static partial class VoronoiLab
             lostCoverageKm2 = worldCoverageLossKm2,
             differenceMethod = coverageDifferenceMethod
         });
-        if (!maskWorldGain.IsEmpty && worldCoverageGainKm2 > 0)
+        if (!usedTerritoryPartitionedDifference && !maskWorldGain.IsEmpty && worldCoverageGainKm2 > 0)
             worldCoverageFeatures.Add(new
             {
                 type = "Feature",
                 properties = new { areaKm2 = worldCoverageGainKm2, category = "world-cell-coverage", layer = "world-cell-coverage-gained" },
                 geometry = GeometryToGeoJson(maskWorldGain)
             });
-        if (!maskWorldLoss.IsEmpty && worldCoverageLossKm2 > 0)
+        if (!usedTerritoryPartitionedDifference && !maskWorldLoss.IsEmpty && worldCoverageLossKm2 > 0)
             worldCoverageFeatures.Add(new
             {
                 type = "Feature",
@@ -1903,6 +1873,11 @@ static partial class VoronoiLab
                 gainedAreaKm2 = worldCoverageGainKm2,
                 lostAreaKm2 = worldCoverageLossKm2,
                 differenceGeometryCount = worldCoverageFeatures.Count,
+                referenceGeometryCount = usedTerritoryPartitionedDifference ? perTerritoryCellCoverageDifferences.Count : 0,
+                geometrySourceFile = usedTerritoryPartitionedDifference ? Path.GetFileName(cellCoveragePath) : null,
+                geometrySourceLayers = usedTerritoryPartitionedDifference
+                    ? new[] { "cell-coverage-gained", "cell-coverage-lost" }
+                    : Array.Empty<string>(),
                 worldAreaIdentityResidualKm2,
                 territoryMetricsFile = Path.GetFileName(cellCoveragePath)
             },
@@ -2000,8 +1975,8 @@ static partial class VoronoiLab
             invalidCellCount = serializedInvalidIds.Count,
             emptyCellCount = serializedEmptyIds.Count,
             cellUnionAreaKm2 = GeometryAreaKm2(generatedCellUnion),
-            gainedCoverageKm2 = GeometryAreaKm2(maskWorldGain),
-            lostCoverageKm2 = GeometryAreaKm2(maskWorldLoss),
+            gainedCoverageKm2 = worldCoverageGainKm2,
+            lostCoverageKm2 = worldCoverageLossKm2,
             sourceWorldUnionHoleCount = sourceWorldHoles.Count,
             sourceWorldUnionHoleAreaKm2 = sourceWorldHoles.AreaKm2,
             generatedWorldUnionHoleCount = generatedWorldHoles.Count,
@@ -2119,8 +2094,8 @@ static partial class VoronoiLab
                 totalLostAreaKm2 = allTerritoryAreaMetrics.Sum(row => (double)row.GetType().GetProperty("lostAreaKm2")!.GetValue(row)!),
                 worldCellUnionAreaKm2 = GeometryAreaKm2(generatedCellUnion),
                 sourceMaskUnionAreaKm2 = GeometryAreaKm2(sourceMaskUnion),
-                worldCoverageGainKm2 = GeometryAreaKm2(maskWorldGain),
-                worldCoverageLossKm2 = GeometryAreaKm2(maskWorldLoss),
+                worldCoverageGainKm2,
+                worldCoverageLossKm2,
                 worldCoverageDifferenceMethod = coverageDifferenceMethod,
                 worldAreaIdentityResidualKm2,
                 sourceMaskPositiveAreaOverlapPairCount,

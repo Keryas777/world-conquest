@@ -85,7 +85,14 @@ async function main() {
       'Per-territory coverage features must contain C#-exported polygon geometry');
     assert.equal(worldCoverage.metadata.status, 'stage-complete', 'World coverage geometry must be persisted before diagnostics');
     assert.equal(worldCoverage.features.length, worldCoverage.metadata.differenceGeometryCount,
-      'World difference geometries must match their persisted count');
+      'Embedded world difference geometries must match their persisted count');
+    if (worldCoverage.metadata.geometrySourceFile === 'global-frontier-inspection-cell-coverage.geojson') {
+      assert.equal(worldCoverage.features.length, 0,
+        'Disjoint territorial differences should be referenced rather than dissolved into duplicate world geometry');
+      assert.equal(worldCoverage.metadata.referenceGeometryCount, cellCoverage.features.length,
+        'World layer should reference every persisted per-territory difference feature');
+      assert.deepEqual(worldCoverage.metadata.geometrySourceLayers, ['cell-coverage-gained', 'cell-coverage-lost']);
+    }
     assert.ok(!(cellCoverage.features.length && (diagnostics.features || []).some(feature =>
       ['cell-coverage-gained', 'cell-coverage-lost'].includes(feature.properties?.layer))),
       'Coverage polygons must not be duplicated in the general diagnostic GeoJSON');
@@ -191,6 +198,10 @@ async function main() {
       const requiredLayers = ['published', 'sourceCells', 'baseline', 'mask', 'rebuilt', 'cells', 'cities', 'allCities', 'coast', 'borders', 'adjacency', 'overlap', 'holes', 'components', 'invalid', 'gained', 'lost', 'cellCoverageGained', 'cellCoverageLost', 'cellTerritoryGained', 'cellTerritoryLost'];
       for (const layer of requiredLayers)
         assert.equal(await page.locator(`[data-phase-layer="${layer}"]`).count(), 1, `Missing independent ${layer} viewer layer`);
+      await page.locator('#phaseCategory').selectOption('world-cell-coverage');
+      assert.ok(await page.locator('#phaseAnomaly option').count() > 1,
+        'Global coverage layer should reuse persisted per-territory C# geometries');
+      await page.locator('#phaseCategory').selectOption('');
 
       await page.locator('#phaseCompare').selectOption('before');
       assert.equal(await page.locator('[data-phase-layer="published"]').isChecked(), true);
