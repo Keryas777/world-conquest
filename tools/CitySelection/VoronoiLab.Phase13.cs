@@ -1761,11 +1761,21 @@ static partial class VoronoiLab
             sourceMaskPositiveAreaOverlapPairCount = topologyContext.SourceOverlapGeometries.Count,
             territoryGainedAreaKm2 = perTerritoryCellGainedAreaKm2,
             territoryLostAreaKm2 = perTerritoryCellLostAreaKm2,
-            territoryDifferenceGeometryCount = perTerritoryCellCoverageDifferences.Count
+            territoryDifferenceGeometryCount = perTerritoryCellCoverageDifferences.Count,
+            crossTerritoryOverlapPairCount = crossTerritoryCellOverlapPairCount,
+            crossTerritoryOverlapAreaKm2 = crossTerritoryCellOverlapAreaKm2,
+            cellOverlapIntersectionExceptionCount
         });
         var cellCoverageDifferenceTimer = Stopwatch.StartNew();
         var sourceMaskPositiveAreaOverlapPairCount = topologyContext.SourceOverlapGeometries.Count;
-        var usedTerritoryPartitionedDifference = sourceMaskPositiveAreaOverlapPairCount == 0;
+        var worldCoverageDifferenceFallbackReasons = new List<string>();
+        if (sourceMaskPositiveAreaOverlapPairCount > 0)
+            worldCoverageDifferenceFallbackReasons.Add("positive-source-mask-overlap");
+        if (crossTerritoryCellOverlapPairCount > 0)
+            worldCoverageDifferenceFallbackReasons.Add("positive-cross-territory-cell-overlap");
+        if (cellOverlapIntersectionExceptionCount > 0)
+            worldCoverageDifferenceFallbackReasons.Add("unresolved-cell-overlap-intersections");
+        var usedTerritoryPartitionedDifference = worldCoverageDifferenceFallbackReasons.Count == 0;
         var territorialGainGeometries = perTerritoryCellCoverageDifferences
             .Where(item => item.Layer == "cell-coverage-gained" && !item.Geometry.IsEmpty)
             .Select(item => item.Geometry).ToArray();
@@ -1779,6 +1789,10 @@ static partial class VoronoiLab
                 ? "sum-of-per-territory-differences-with-disjoint-mask-partition+independent-world-union-area-identity"
                 : "independent-world-union-difference-fallback",
             sourceMaskPositiveAreaOverlapPairCount,
+            crossTerritoryCellOverlapPairCount,
+            crossTerritoryCellOverlapAreaKm2,
+            cellOverlapIntersectionExceptionCount,
+            fallbackReasons = worldCoverageDifferenceFallbackReasons,
             territoryGainGeometryCount = territorialGainGeometries.Length,
             territoryLossGeometryCount = territorialLossGeometries.Length
         });
@@ -1788,9 +1802,9 @@ static partial class VoronoiLab
         double worldCoverageLossKm2;
         if (usedTerritoryPartitionedDifference)
         {
-            // With disjoint source masks and territory-clipped cells, territorial differences do not overlap.
-            // Reuse their already-computed areas and retain their geometries as collections; the GeoJSON
-            // viewer reads the persisted per-territory features directly instead of dissolving them again.
+            // With disjoint source masks, no positive-area cross-territory cell overlap, and a complete
+            // intersection audit, territorial differences partition the world coverage exactly. Reuse their
+            // measured areas and reference persisted per-territory features instead of dissolving them again.
             maskWorldGain = GeometryFactory.CreateGeometryCollection(territorialGainGeometries);
             maskWorldLoss = GeometryFactory.CreateGeometryCollection(territorialLossGeometries);
             worldCoverageGainKm2 = perTerritoryCellGainedAreaKm2;
@@ -1806,8 +1820,8 @@ static partial class VoronoiLab
         }
         var worldAreaDifferenceKm2 = GeometryAreaKm2(sourceMaskUnion) - GeometryAreaKm2(generatedCellUnion);
         var worldAreaIdentityResidualKm2 = Math.Abs(worldAreaDifferenceKm2 - (worldCoverageLossKm2 - worldCoverageGainKm2));
-        if (usedTerritoryPartitionedDifference && worldAreaIdentityResidualKm2 > 0.001)
-            throw new InvalidOperationException("Territory-partitioned cell coverage differs from the independent world-union area check by " +
+        if (worldAreaIdentityResidualKm2 > 0.001)
+            throw new InvalidOperationException("Global cell coverage differs from the independent world-union area check by " +
                 worldAreaIdentityResidualKm2.ToString("R", CultureInfo.InvariantCulture) + " km².");
         var coverageDifferenceMethod = usedTerritoryPartitionedDifference
             ? "sum-of-per-territory-differences-with-disjoint-mask-partition+independent-world-union-area-identity"
@@ -1825,7 +1839,11 @@ static partial class VoronoiLab
             lostCoverageKm2 = worldCoverageLossKm2,
             territoryPartitionedDifference = usedTerritoryPartitionedDifference,
             differenceMethod = coverageDifferenceMethod,
+            fallbackReasons = worldCoverageDifferenceFallbackReasons,
             sourceMaskPositiveAreaOverlapPairCount,
+            crossTerritoryCellOverlapPairCount,
+            crossTerritoryCellOverlapAreaKm2,
+            cellOverlapIntersectionExceptionCount,
             areaIdentityResidualKm2 = worldAreaIdentityResidualKm2,
             elapsedMilliseconds = cellCoverageDifferenceTimer.ElapsedMilliseconds
         });
@@ -1868,6 +1886,11 @@ static partial class VoronoiLab
                 sourceHashes,
                 method = coverageDifferenceMethod,
                 sourceMaskPositiveAreaOverlapPairCount,
+                crossTerritoryCellOverlapPairCount,
+                crossTerritoryCellOverlapAreaKm2,
+                cellOverlapIntersectionExceptionCount,
+                fallbackReasons = worldCoverageDifferenceFallbackReasons,
+                territoryPartitionedDifference = usedTerritoryPartitionedDifference,
                 sourceMaskUnionAreaKm2 = GeometryAreaKm2(sourceMaskUnion),
                 generatedCellUnionAreaKm2 = GeometryAreaKm2(generatedCellUnion),
                 gainedAreaKm2 = worldCoverageGainKm2,
@@ -2097,6 +2120,8 @@ static partial class VoronoiLab
                 worldCoverageGainKm2,
                 worldCoverageLossKm2,
                 worldCoverageDifferenceMethod = coverageDifferenceMethod,
+                worldCoverageDifferenceFallbackReasons,
+                territoryPartitionedDifference = usedTerritoryPartitionedDifference,
                 worldAreaIdentityResidualKm2,
                 sourceMaskPositiveAreaOverlapPairCount,
                 worldUnionHoles = new

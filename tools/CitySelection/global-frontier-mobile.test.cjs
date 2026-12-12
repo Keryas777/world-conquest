@@ -92,6 +92,9 @@ async function main() {
       assert.equal(worldCoverage.metadata.referenceGeometryCount, cellCoverage.features.length,
         'World layer should reference every persisted per-territory difference feature');
       assert.deepEqual(worldCoverage.metadata.geometrySourceLayers, ['cell-coverage-gained', 'cell-coverage-lost']);
+    } else {
+      assert.ok(worldCoverage.metadata.worldAreaIdentityResidualKm2 <= 0.001,
+        'Independent global differences must satisfy the world-union area identity');
     }
     assert.ok(!(cellCoverage.features.length && (diagnostics.features || []).some(feature =>
       ['cell-coverage-gained', 'cell-coverage-lost'].includes(feature.properties?.layer))),
