@@ -871,7 +871,18 @@ static class VoronoiLab
                 throw new InvalidOperationException($"Serialization self-test failed: Douala lost its source adjacency with cell {neighborId}.");
         }
 
-        Console.WriteLine($"GeoJSON precision self-test: Douala is valid, covers its seed, retains {preparedComponents.Count} components and {neighborIds.Length} source adjacencies.");
+        var sourceValidityError = new NetTopologySuite.Operation.Valid.IsValidOp(source).ValidationError;
+        var sourceValidityMessage = sourceValidityError?.Message ?? "none";
+        var sourceErrorCoordinate = sourceValidityError?.Coordinate is { } errorCoordinate
+            ? "(" + errorCoordinate.X.ToString("R", CultureInfo.InvariantCulture) + "," +
+              errorCoordinate.Y.ToString("R", CultureInfo.InvariantCulture) + ")"
+            : "none";
+        var areaDelta = (prepared.Area - source.Area).ToString("R", CultureInfo.InvariantCulture);
+        Console.WriteLine(
+            $"GeoJSON precision diagnostic: Douala sourceValid={source.IsValid}; " +
+            $"sourceValidityError={sourceValidityMessage}; sourceErrorCoordinate={sourceErrorCoordinate}; " +
+            $"preparedValid={prepared.IsValid}; areaDeltaDeg2={areaDelta}; " +
+            $"coversSeed={prepared.Covers(seed)}; components={preparedComponents.Count}; sourceAdjacencies={neighborIds.Length}.");
     }
 
     static async Task ApplyMissingIslandPatchesAsync(

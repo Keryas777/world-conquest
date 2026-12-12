@@ -48,6 +48,7 @@ jobs:
           global_only=false
           source_network_only=false
           source_network_targeted_only=false
+          douala_serialization_only=false
           if [[ "${{ github.event_name }}" == "pull_request" || "${{ github.event_name }}" == "push" ]]; then
             if [[ "${{ github.event_name }}" == "pull_request" ]]; then
               changed="$(git diff-tree --no-commit-id --name-only -r "${{ github.event.pull_request.head.sha }}")"
@@ -71,12 +72,18 @@ jobs:
               echo "$changed" | grep -q '^tools/CitySelection/VoronoiLab\.cs$'; then
               source_network_targeted_only=true
             fi
+            if [[ -n "$changed" ]] &&
+              ! echo "$changed" | grep -Ev '^(tools/CitySelection/(VoronoiLab|Program)\.cs|\.github/workflows/city-selection-lab\.yml)$' >/dev/null &&
+              echo "$changed" | grep -q '^tools/CitySelection/VoronoiLab\.cs$'; then
+              douala_serialization_only=true
+            fi
           fi
           echo "c4_only=$c4_only" >> "$GITHUB_OUTPUT"
           echo "frontier_only=$frontier_only" >> "$GITHUB_OUTPUT"
           echo "global_only=$global_only" >> "$GITHUB_OUTPUT"
           echo "source_network_only=$source_network_only" >> "$GITHUB_OUTPUT"
           echo "source_network_targeted_only=$source_network_targeted_only" >> "$GITHUB_OUTPUT"
+          echo "douala_serialization_only=$douala_serialization_only" >> "$GITHUB_OUTPUT"
           echo "C4-only mode: $c4_only"
           echo "Frontier-only mode: $frontier_only"
       - name: Validate global viewer JavaScript
@@ -103,8 +110,12 @@ jobs:
       - name: Run global frontier screening and reconstruction
         if: steps.scope.outputs.global_only == 'true' && steps.scope.outputs.source_network_only != 'true'
         run: dotnet run --project tools/CitySelection/CitySelection.csproj --configuration Release -- --global-frontier-only
+      - name: Run targeted Douala serialization diagnostic
+        if: steps.scope.outputs.global_only == 'true' && steps.scope.outputs.source_network_only == 'true' && steps.scope.outputs.douala_serialization_only == 'true'
+        timeout-minutes: 2
+        run: dotnet run --project tools/CitySelection/CitySelection.csproj --configuration Release -- --douala-serialization-diagnostic-only
       - name: Run targeted exclusive-mask adjacency delta audit
-        if: steps.scope.outputs.global_only == 'true' && steps.scope.outputs.source_network_only == 'true' && steps.scope.outputs.source_network_targeted_only == 'true'
+        if: steps.scope.outputs.global_only == 'true' && steps.scope.outputs.source_network_only == 'true' && steps.scope.outputs.source_network_targeted_only == 'true' && steps.scope.outputs.douala_serialization_only != 'true'
         timeout-minutes: 25
         run: dotnet run --project tools/CitySelection/CitySelection.csproj --configuration Release -- --global-frontier-territory-adjacency-delta-only
       - name: Run source network polygonization audit only

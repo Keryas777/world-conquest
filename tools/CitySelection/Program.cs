@@ -70,6 +70,12 @@ static class Program
         var outDir = Path.Combine("data", "generated", "city-selection");
         Directory.CreateDirectory(outDir);
 
+        if (args.Contains("--douala-serialization-diagnostic-only", StringComparer.OrdinalIgnoreCase))
+        {
+            VoronoiLab.RunSerializationSelfTests();
+            return;
+        }
+
         if (args.Contains("--global-frontier-self-test", StringComparer.OrdinalIgnoreCase))
         {
             GlobalFrontierLab.RunSelfTests();
