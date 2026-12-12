@@ -103,7 +103,7 @@ static partial class VoronoiLab
                 status = string.Equals(completedStage, "viewer-data-complete", StringComparison.Ordinal)
                     ? "complete" : "partial",
                 stage = completedStage,
-                calculationVersion = "method-b-phase13-v1",
+                calculationVersion = "method-b-phase13-v2",
                 branchSha = Environment.GetEnvironmentVariable("WORLD_CONQUEST_BRANCH_SHA") ??
                     Environment.GetEnvironmentVariable("GITHUB_SHA") ?? "local-unpinned",
                 variant,

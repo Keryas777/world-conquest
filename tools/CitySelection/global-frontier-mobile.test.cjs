@@ -17,6 +17,7 @@ async function main() {
     'index.html',
     'phase13-standalone.html',
     'voronoi-graph.json',
+    'global-frontier-phase13-input-manifest.json',
     'global-frontier-inspection-manifest.json',
     'global-frontier-inspection-territories.geojson',
     'global-frontier-inspection-topology.geojson',
@@ -61,6 +62,7 @@ async function main() {
     'The global candidate viewer must expose the classified Belgium–Luxembourg pair');
   } else {
     const manifest = JSON.parse(fs.readFileSync(path.join(root, 'global-frontier-inspection-manifest.json'), 'utf8'));
+    const inputManifest = JSON.parse(fs.readFileSync(path.join(root, 'global-frontier-phase13-input-manifest.json'), 'utf8'));
     const experimental = JSON.parse(fs.readFileSync(path.join(root, 'global-frontier-experimental-voronoi-graph.json'), 'utf8'));
     const before = JSON.parse(fs.readFileSync(path.join(root, 'global-frontier-city-mask-inventory-before.json'), 'utf8'));
     const after = JSON.parse(fs.readFileSync(path.join(root, 'global-frontier-city-mask-inventory.json'), 'utf8'));
@@ -70,6 +72,7 @@ async function main() {
     assert.equal(manifest.experimentalCellGraph.actualCells, 9895, 'C# regeneration should account for all 9,895 cities');
     assert.equal(manifest.territoryReconstruction.reconstructedTerritories, 243, 'C# method B should reconstruct all territories');
     assert.equal(manifest.experimentalCellGraph.actualTerritories, 243, 'Experimental graph should preserve all territories');
+    assert.equal(inputManifest.calculationVersion, 'method-b-phase13-v2', 'Viewer data must use the current Method B reuse and coverage pipeline');
     assert.equal(cellCoverage.metadata.status, 'stage-complete', 'Per-territory coverage results must be persisted as a completed checkpoint');
     assert.equal(cellCoverage.metadata.stage, 'per-territory-cell-coverage-complete');
     assert.equal(cellCoverage.metadata.variant, manifest.variant, 'Coverage checkpoint must match the qualification variant');
