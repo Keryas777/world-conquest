@@ -72,6 +72,9 @@ async function main() {
     assert.equal(after.cities.length, manifest.cityMaskInventory.total, 'After-inventory count should match its manifest');
     assert.ok(before.cities.every(city => Number.isFinite(city.distanceMeters) && Array.isArray(city.nearestPointOnExpectedMask)),
       'Every outside-mask city should have a metric distance and nearest mask point');
+    assert.ok(before.cities.every(city => city.distanceMethod === 'haversine-to-NTS-planar-nearest-point-with-antimeridian-shift-check' &&
+      typeof city.distanceReliability === 'string' && Array.isArray(city.distanceReliabilityFlags)),
+    'Every inventory distance must identify its method and latitude/dateline reliability flags');
     assert.ok(manifest.sourceHashes.length >= 5, 'Source datasets should be SHA-256 recorded');
   }
   const sourceById = new Map(graph.cells.map(cell => [cell.id, cell]));
@@ -153,6 +156,25 @@ async function main() {
       await page.waitForFunction(() => !document.querySelector('#phase13Panel')?.classList.contains('hidden'));
       await page.waitForFunction(() => document.querySelector('#phase13Metadata')?.textContent.includes('9895 cellules'));
       assert.match(await page.locator('#phase13Metadata').innerText(), /SHA .*·.*243\/243 territoires égaux/);
+      assert.match(await page.locator('.phase-legend').innerText(), /Distances sphériques indicatives.*hautes latitudes.*antiméridien/);
+      const requiredLayers = ['published', 'sourceCells', 'baseline', 'mask', 'rebuilt', 'cells', 'cities', 'allCities', 'coast', 'borders', 'adjacency', 'overlap', 'holes', 'components', 'invalid', 'gained', 'lost'];
+      for (const layer of requiredLayers)
+        assert.equal(await page.locator(`[data-phase-layer="${layer}"]`).count(), 1, `Missing independent ${layer} viewer layer`);
+
+      await page.locator('#phaseCompare').selectOption('before');
+      assert.equal(await page.locator('[data-phase-layer="published"]').isChecked(), true);
+      assert.equal(await page.locator('[data-phase-layer="baseline"]').isChecked(), true);
+      assert.equal(await page.locator('[data-phase-layer="mask"]').isChecked(), false);
+      await page.locator('#phaseCompare').selectOption('overlay');
+      assert.equal(await page.locator('[data-phase-layer="baseline"]').isChecked(), true);
+      assert.equal(await page.locator('[data-phase-layer="mask"]').isChecked(), true);
+      await page.locator('#phaseCompare').selectOption('difference');
+      assert.equal(await page.locator('[data-phase-layer="gained"]').isChecked(), true);
+      assert.equal(await page.locator('[data-phase-layer="lost"]').isChecked(), true);
+      await page.locator('#phaseCompare').selectOption('after');
+      assert.equal(await page.locator('[data-phase-layer="baseline"]').isChecked(), false);
+      assert.equal(await page.locator('[data-phase-layer="mask"]').isChecked(), true);
+
       await page.locator('#phaseSearch').fill('2232593');
       await page.locator('#phaseSearch').press('Enter');
       await page.waitForFunction(() => document.querySelector('#phase13Result')?.textContent.includes('GeoNames 2232593'));
@@ -167,6 +189,10 @@ async function main() {
       await page.locator('#phaseSearch').fill('AE');
       await page.locator('#phaseSearch').press('Enter');
       await page.waitForFunction(() => document.querySelector('#phase13Result')?.textContent.includes('Masque AE'));
+      await page.locator('[data-phase-layer="baseline"]').check();
+      await page.locator('[data-phase-layer="baseline"]').uncheck();
+      await page.locator('[data-phase-layer="gained"]').check();
+      await page.locator('[data-phase-layer="gained"]').uncheck();
       await page.locator('[data-phase-shortcut="abu"]').click();
       const cityOutsideCategory = page.locator('#phaseCategory option[value="city-outside-mask"]');
       if (await cityOutsideCategory.count()) await page.locator('#phaseCategory').selectOption('city-outside-mask');
@@ -225,7 +251,7 @@ async function main() {
     assert.deepEqual(errors, [], `Browser errors: ${errors.join('; ')}`);
     await context.close();
     process.stdout.write(phase13
-      ? 'Playwright WebKit mobile passed: Phase 1.3 C# data layers, metadata, GeoNames search, Douala, Abu Musa shortcut, anomaly filters, adjacency review, regenerated cells, zoom controls, pan/pinch, and no page errors.\n'
+      ? 'Playwright WebKit mobile passed: Phase 1.3 comparison modes, independent layers, metadata, GeoNames and territory search, Douala, Abu Musa, anomaly filters, adjacency review, regenerated cells, zoom, pan/pinch, and no page errors.\n'
       : 'Playwright WebKit mobile passed: original map, four modes, adaptive reconstructed cells, anomaly list, zoom controls, pan/pinch pointer handlers, and no page errors.\n');
   } finally {
     if (browser) await browser.close();

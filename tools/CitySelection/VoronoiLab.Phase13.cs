@@ -22,6 +22,25 @@ static partial class VoronoiLab
 
     private sealed record Phase13CellGeometry(City City, string TerritoryCode, string OwnerCode, Geometry Geometry);
 
+    private sealed record Phase13AdjacencyGeometry(Geometry Geometry, double LengthDegrees);
+
+    private sealed record Phase13TopologyContext(
+        Geometry SourceMaskUnion,
+        Geometry RebuiltMaskUnion,
+        string[] SourceExactAdjacencies,
+        string[] SourceToleranceAdjacencies,
+        string[] RebuiltExactAdjacencies,
+        string[] RebuiltToleranceAdjacencies,
+        object[] SourceOverlaps,
+        object[] RebuiltOverlaps,
+        IReadOnlyDictionary<string, Phase13AdjacencyGeometry> SourceExactAdjacencyGeometries,
+        IReadOnlyDictionary<string, Phase13AdjacencyGeometry> RebuiltExactAdjacencyGeometries,
+        IReadOnlyDictionary<string, Geometry> SourceOverlapGeometries,
+        IReadOnlyDictionary<string, Geometry> RebuiltOverlapGeometries,
+        object[] TerritoryMetrics,
+        double CoastlineDifferenceKm,
+        long CandidateAdjacencyAndCoastlineValidationMilliseconds);
+
     private static async Task<object> WritePhase13InspectionArtifactsAsync(
         string outDir,
         IReadOnlyDictionary<string, Geometry> masks,
@@ -37,12 +56,65 @@ static partial class VoronoiLab
         object regionalNaturalEarthFeatures,
         object exclusiveTerritoryCorrections,
         object abuMusaCorrection,
+        Phase13TopologyContext topologyContext,
         Stopwatch? phase13TotalTimer)
     {
         var total = Stopwatch.StartNew();
         var sourceGraphTimer = Stopwatch.StartNew();
         var stageTimer = Stopwatch.StartNew();
         var checkpointPath = Path.Combine(outDir, "global-frontier-phase13-checkpoint.json");
+        var inputManifestPath = Path.Combine(outDir, "global-frontier-phase13-input-manifest.json");
+        string graphSha256 = "";
+        void AtomicWrite(string path, string contents)
+        {
+            var temporaryPath = path + ".tmp";
+            File.WriteAllText(temporaryPath, contents);
+            File.Move(temporaryPath, path, overwrite: true);
+        }
+        string ComputeFileSha256(string path)
+        {
+            using var stream = File.OpenRead(path);
+            return Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
+        }
+        async Task AtomicWriteAsync(string path, string contents)
+        {
+            var temporaryPath = path + ".tmp";
+            await File.WriteAllTextAsync(temporaryPath, contents);
+            File.Move(temporaryPath, path, overwrite: true);
+        }
+
+        async Task WriteInputManifestAsync(string completedStage, params string[] paths)
+        {
+            var files = new List<object>();
+            foreach (var path in paths.Distinct(StringComparer.Ordinal))
+            {
+                if (!File.Exists(path)) continue;
+                files.Add(new
+                {
+                    name = Path.GetFileName(path),
+                    bytes = new FileInfo(path).Length,
+                    sha256 = ComputeFileSha256(path)
+                });
+            }
+            var manifest = new
+            {
+                schema = "world-conquest.phase13-input-manifest.v1",
+                status = string.Equals(completedStage, "viewer-data-complete", StringComparison.Ordinal)
+                    ? "complete" : "partial",
+                stage = completedStage,
+                calculationVersion = "method-b-phase13-v1",
+                branchSha = Environment.GetEnvironmentVariable("WORLD_CONQUEST_BRANCH_SHA") ??
+                    Environment.GetEnvironmentVariable("GITHUB_SHA") ?? "local-unpinned",
+                variant,
+                sourceGraphSha256 = graphSha256,
+                exactAdjacencyThresholdDegrees = 1e-6,
+                sourceHashes,
+                files
+            };
+            await AtomicWriteAsync(inputManifestPath,
+                JsonSerializer.Serialize(manifest, new JsonSerializerOptions { WriteIndented = true }));
+        }
+
         async Task SaveCheckpoint(string stage, object? details = null)
         {
             var checkpoint = new
@@ -57,7 +129,7 @@ static partial class VoronoiLab
                 processWorkingSetBytes = Process.GetCurrentProcess().WorkingSet64,
                 details
             };
-            await File.WriteAllTextAsync(checkpointPath,
+            await AtomicWriteAsync(checkpointPath,
                 JsonSerializer.Serialize(checkpoint, new JsonSerializerOptions { WriteIndented = true }));
             Console.WriteLine($"Phase 1.3: {stage}; total={total.Elapsed.TotalSeconds:F1}s, phase={stageTimer.Elapsed.TotalSeconds:F1}s, working-set={Process.GetCurrentProcess().WorkingSet64:N0} bytes.");
             stageTimer.Restart();
@@ -68,7 +140,7 @@ static partial class VoronoiLab
         await SaveCheckpoint("started");
         var graphPath = Path.Combine("docs", "voronoi-graph.json");
         var graphBytes = await File.ReadAllBytesAsync(graphPath);
-        var graphSha256 = Convert.ToHexString(SHA256.HashData(graphBytes)).ToLowerInvariant();
+        graphSha256 = Convert.ToHexString(SHA256.HashData(graphBytes)).ToLowerInvariant();
         using var graph = JsonDocument.Parse(graphBytes);
         var graphCells = graph.RootElement.GetProperty("cells").EnumerateArray().ToArray();
         if (graphCells.Length != 9895 || masks.Count != 243 || rebuiltTerritories.Count != 243)
@@ -132,10 +204,18 @@ static partial class VoronoiLab
                 var point = GeometryFactory.CreatePoint(coordinate);
                 if (prepared[code].Covers(point)) continue;
 
-                var nearestPair = DistanceOp.NearestPoints(point, mask);
+                var nearestPair = NearestPointsAccountingForAntimeridian(coordinate, mask);
                 var nearest = nearestPair.Length > 1 ? nearestPair[1] : coordinate;
                 var distanceMeters = HaversineMeters(coordinate, nearest);
                 var distanceDegrees = mask.Distance(point);
+                if (Math.Abs(city.Lon) >= 170 || mask.EnvelopeInternal.Width > 180)
+                {
+                    for (var shift = -1; shift <= 1; shift += 2)
+                    {
+                        var wrappedPoint = GeometryFactory.CreatePoint(new Coordinate(city.Lon + shift * 360, city.Lat));
+                        distanceDegrees = Math.Min(distanceDegrees, mask.Distance(wrappedPoint));
+                    }
+                }
                 var coveringOtherMasks = index.Query(point.EnvelopeInternal)
                     .Distinct(StringComparer.OrdinalIgnoreCase)
                     .Where(other => !string.Equals(other, code, StringComparison.OrdinalIgnoreCase) && prepared[other].Covers(point))
@@ -148,7 +228,7 @@ static partial class VoronoiLab
                     if (string.Equals(other.Key, code, StringComparison.OrdinalIgnoreCase)) continue;
                     var lowerBoundMeters = EnvelopeDistanceMeters(coordinate, other.Value.EnvelopeInternal);
                     if (lowerBoundMeters > nearestAlternativeMeters) continue;
-                    var alternativePoints = DistanceOp.NearestPoints(point, other.Value);
+                    var alternativePoints = NearestPointsAccountingForAntimeridian(coordinate, other.Value);
                     if (alternativePoints.Length < 2) continue;
                     var candidateMeters = HaversineMeters(coordinate, alternativePoints[1]);
                     if (candidateMeters < nearestAlternativeMeters)
@@ -163,6 +243,13 @@ static partial class VoronoiLab
                     : distanceMeters <= 1000 ? "100m-1km"
                     : distanceMeters <= 10000 ? "1-10km"
                     : ">10km";
+                var distanceReliabilityFlags = new List<string>();
+                if (Math.Abs(city.Lat) >= 60) distanceReliabilityFlags.Add("high-latitude-planar-nearest-point");
+                if (Math.Abs(city.Lon) >= 170 || Math.Abs(nearest.X - city.Lon) > 180 || mask.EnvelopeInternal.Width > 180)
+                    distanceReliabilityFlags.Add("antimeridian-sensitive-geometry");
+                var distanceReliability = distanceReliabilityFlags.Count == 0
+                    ? "approximate; spherical distance to planar longitude/latitude nearest point"
+                    : "review recommended; nearest point can be biased by " + string.Join(" and ", distanceReliabilityFlags);
                 var frontierCandidate = coveringOtherMasks.Length > 0 ||
                     nearestAlternativeMeters <= Math.Max(100, distanceMeters * 1.5);
                 var contextCandidate = coveringOtherMasks.Length > 0
@@ -193,6 +280,8 @@ static partial class VoronoiLab
                     ownerCode = inventoryOwnerByCityId.TryGetValue(city.Id, out var owner) ? owner : code,
                     latitude = city.Lat, longitude = city.Lon, population = city.Population,
                     distanceMeters, distanceDegrees, distanceTier,
+                    distanceMethod = "haversine-to-NTS-planar-nearest-point-with-antimeridian-shift-check",
+                    distanceReliability, distanceReliabilityFlags,
                     nearestPointOnExpectedMask = new[] { nearest.X, nearest.Y },
                     coveredByOtherTerritoryMasks = coveringOtherMasks,
                     nearestAlternativeTerritoryCode = nearestAlternativeCode,
@@ -205,7 +294,7 @@ static partial class VoronoiLab
                 if (scanned % 100 == 0)
                 {
                     Console.WriteLine($"Phase 1.3: {label} inventory scanned {scanned:N0}/{cities.Count:N0}; outside={rows.Count:N0}; {timer.Elapsed.TotalSeconds:F1}s.");
-                    File.WriteAllText(checkpointPath, JsonSerializer.Serialize(new
+                    AtomicWrite(checkpointPath, JsonSerializer.Serialize(new
                     {
                         schema = "world-conquest.phase13-checkpoint.v1",
                         status = "running", stage = "off-mask-city-inventory", label,
@@ -230,6 +319,8 @@ static partial class VoronoiLab
         var sourceOwnerCodeByCityId = graphCells.ToDictionary(
             cell => cell.GetProperty("id").GetInt64(),
             cell => cell.GetProperty("ownerCode").GetString() ?? cell.GetProperty("territoryCode").GetString() ?? "");
+        var outsideCitiesPath = Path.Combine(outDir, "global-frontier-city-mask-inventory.json");
+        var outsideCitiesBeforePath = Path.Combine(outDir, "global-frontier-city-mask-inventory-before.json");
         var baselineInventory = BuildCityInventory(baselineMasks, sourceTerritoryByCityId,
             sourceOwnerCodeByCityId, "baseline 373-city");
         if (baselineInventory.Rows.Count != 373)
@@ -240,6 +331,23 @@ static partial class VoronoiLab
             outsideCount = baselineInventory.Rows.Count,
             bucketCounts = baselineInventory.BucketCounts,
             elapsedMilliseconds = baselineInventory.ElapsedMilliseconds
+        });
+        await AtomicWriteAsync(outsideCitiesBeforePath, JsonSerializer.Serialize(new
+        {
+            schema = "world-conquest.city-mask-inventory.v1",
+            generatedAtUtc = DateTime.UtcNow,
+            variant = "baseline-no-POSTAL-Crimea-exclusive-from-RU",
+            sourceGraphSha256 = graphSha256,
+            distanceBuckets = new[] { "0-10m", "10-100m", "100m-1km", "1-10km", ">10km" },
+            totalOutsideExpectedMask = baselineInventory.Rows.Count,
+            cities = baselineInventory.Rows
+        }, new JsonSerializerOptions { WriteIndented = true }));
+        await WriteInputManifestAsync("baseline-city-mask-inventory-complete", outsideCitiesBeforePath);
+        await SaveCheckpoint("baseline-city-mask-inventory-persisted", new
+        {
+            outsideCount = baselineInventory.Rows.Count,
+            bytes = new FileInfo(outsideCitiesBeforePath).Length,
+            sourceGraphSha256 = graphSha256
         });
         var correctedInventory = BuildCityInventory(masks, territoryByCityId, ownerCodeByCityId,
             "corrected-mask");
@@ -252,6 +360,29 @@ static partial class VoronoiLab
             correctedOutsideCount = uncoveredCities.Count,
             correctedBucketCounts = correctedInventory.BucketCounts,
             elapsedMilliseconds = inventoryMilliseconds
+        });
+        await SaveCheckpoint("city-mask-inventories-write-started", new
+        {
+            baselineOutsideCount = baselineInventory.Rows.Count,
+            correctedOutsideCount = uncoveredCities.Count
+        });
+        await AtomicWriteAsync(outsideCitiesPath, JsonSerializer.Serialize(new
+        {
+            schema = "world-conquest.city-mask-inventory.v1",
+            generatedAtUtc = DateTime.UtcNow,
+            variant,
+            sourceGraphSha256 = graphSha256,
+            distanceBuckets = new[] { "0-10m", "10-100m", "100m-1km", "1-10km", ">10km" },
+            totalOutsideExpectedMask = uncoveredCities.Count,
+            cities = uncoveredCities
+        }, new JsonSerializerOptions { WriteIndented = true }));
+        await WriteInputManifestAsync("city-mask-inventories-complete", outsideCitiesPath, outsideCitiesBeforePath);
+        await SaveCheckpoint("city-mask-inventories-persisted", new
+        {
+            correctedBytes = new FileInfo(outsideCitiesPath).Length,
+            baselineBytes = new FileInfo(outsideCitiesBeforePath).Length,
+            inputManifest = Path.GetFileName(inputManifestPath),
+            sourceGraphSha256 = graphSha256
         });
 
         var selected = cities
@@ -378,17 +509,45 @@ static partial class VoronoiLab
             seedCoveredCount = citySeedCoveredCount,
             elapsedMilliseconds = serializationMilliseconds
         });
+        var experimentalGraphPath = Path.Combine(outDir, "global-frontier-experimental-voronoi-graph.json");
+        await AtomicWriteAsync(experimentalGraphPath, JsonSerializer.Serialize(new
+        {
+            schema = "world-conquest.experimental-geographic-graph.v1",
+            status = "cell-geometries-complete-adjacency-pending",
+            generatedAtUtc = DateTime.UtcNow,
+            variant,
+            sourceGraphSha256 = graphSha256,
+            cells = experimentalCellPayload
+        }, new JsonSerializerOptions { WriteIndented = false }));
+        await WriteInputManifestAsync("serialized-cell-geometries-complete",
+            graphPath, outsideCitiesPath, outsideCitiesBeforePath, experimentalGraphPath);
+        await SaveCheckpoint("experimental-cell-geometries-persisted", new
+        {
+            file = Path.GetFileName(experimentalGraphPath),
+            bytes = new FileInfo(experimentalGraphPath).Length,
+            cells = experimentalCellPayload.Count,
+            invalidCellCount = serializedInvalidIds.Count,
+            emptyCellCount = serializedEmptyIds.Count,
+            inputManifest = Path.GetFileName(inputManifestPath),
+            sourceGraphSha256 = graphSha256
+        });
 
         var cellTerritoryCoverageTimer = Stopwatch.StartNew();
         await SaveCheckpoint("per-territory-cell-coverage-started", new { territoryCount = masks.Count });
         var perTerritoryCellCoverage = new List<object>();
+        var perTerritoryCellUnions = new Dictionary<string, Geometry>(StringComparer.OrdinalIgnoreCase);
         foreach (var code in masks.Keys.OrderBy(code => code, StringComparer.Ordinal))
         {
             var items = phaseCells.Where(item => string.Equals(item.TerritoryCode, code, StringComparison.OrdinalIgnoreCase))
                 .Select(item => item.Geometry).Where(geometry => !geometry.IsEmpty).ToArray();
             Geometry union = items.Length == 0 ? GeometryFactory.CreatePolygon() : UnaryUnionOp.Union(items);
             if (!union.IsValid) union = union.Buffer(0);
+            perTerritoryCellUnions[code] = union;
             var mask = masks[code];
+            var gained = SafeDifference(union, mask);
+            var lost = SafeDifference(mask, union);
+            var gainedAreaKm2 = GeometryAreaKm2(gained);
+            var lostAreaKm2 = GeometryAreaKm2(lost);
             perTerritoryCellCoverage.Add(new
             {
                 territoryCode = code,
@@ -397,10 +556,9 @@ static partial class VoronoiLab
                 unionValid = union.IsValid,
                 sourceMaskAreaKm2 = GeometryAreaKm2(mask),
                 cellUnionAreaKm2 = GeometryAreaKm2(union),
-                gainedAreaKm2 = GeometryAreaKm2(SafeDifference(union, mask)),
-                lostAreaKm2 = GeometryAreaKm2(SafeDifference(mask, union)),
-                symmetricDifferenceAreaKm2 = GeometryAreaKm2(SafeDifference(union, mask)) +
-                    GeometryAreaKm2(SafeDifference(mask, union)),
+                gainedAreaKm2,
+                lostAreaKm2,
+                symmetricDifferenceAreaKm2 = gainedAreaKm2 + lostAreaKm2,
                 sourceComponents = CountPolygonParts(mask),
                 cellUnionComponents = CountPolygonParts(union),
                 sourceInteriorRings = CountInteriorRings(mask),
@@ -422,6 +580,7 @@ static partial class VoronoiLab
         var cellOverlapIntersectionExceptionCount = 0;
         var cellOverlapIntersectionExceptionSamples = new List<object>();
         var overlapDiagnostics = new List<object>();
+        var cellOverlapGeometries = new Dictionary<(long A, long B), Geometry>();
         var cellIndex = new STRtree<int>();
         for (var i = 0; i < phaseCells.Count; i++)
             if (!phaseCells[i].Geometry.IsEmpty)
@@ -454,6 +613,7 @@ static partial class VoronoiLab
                             crossTerritoryCellOverlapAreaKm2 += areaKm2;
                     }
                         if (areaKm2 > 0.01 || overlapDiagnostics.Count < 100)
+                        {
                             overlapDiagnostics.Add(new
                             {
                                 cellA = phaseCells[i].City.Id,
@@ -463,6 +623,8 @@ static partial class VoronoiLab
                                 sameTerritory,
                                 areaKm2
                             });
+                            cellOverlapGeometries[pair] = overlap;
+                        }
                     }
                 }
                 catch (Exception error)
@@ -572,6 +734,48 @@ static partial class VoronoiLab
 
         Console.WriteLine($"Phase 1.3: serialized cell validation and adjacency complete; invalid={serializedInvalidIds.Count}, empty={serializedEmptyIds.Count}, sourceEdges={sourceEdgeSet.Count}, exact={exactCellAdjacencyPairs.Count}, toleranceOnly={toleranceOnlyCellAdjacencyPairs.Count}; {total.Elapsed.TotalSeconds:F1}s.");
 
+        await SaveCheckpoint("experimental-cell-graph-write-started", new
+        {
+            cellCount = experimentalCellPayload.Count,
+            adjacencyCount = reconstructedAdjacencyPairs.Count
+        });
+        var experimentalGraph = new
+        {
+            schema = "world-conquest.experimental-geographic-graph.v1",
+            status = "complete",
+            generatedAtUtc = DateTime.UtcNow,
+            variant,
+            sourceGraphSha256 = graphSha256,
+            cells = experimentalCellPayload,
+            edges = reconstructedAdjacencyPairs.OrderBy(pair => pair.A).ThenBy(pair => pair.B).Select(pair =>
+            {
+                var cityA = cityById[pair.A];
+                var cityB = cityById[pair.B];
+                var ownerA = ownerCodeByCityId.TryGetValue(pair.A, out var oa) ? oa : territoryByCityId[pair.A];
+                var ownerB = ownerCodeByCityId.TryGetValue(pair.B, out var ob) ? ob : territoryByCityId[pair.B];
+                return new
+                {
+                    a = pair.A, b = pair.B,
+                    foreign = !string.Equals(ownerA, ownerB, StringComparison.OrdinalIgnoreCase),
+                    aOwner = ownerA, bOwner = ownerB,
+                    territoryA = territoryByCityId[pair.A], territoryB = territoryByCityId[pair.B],
+                    km = Math.Round(Geo.Km(cityA, cityB), 1)
+                };
+            }).ToArray()
+        };
+        await AtomicWriteAsync(experimentalGraphPath,
+            JsonSerializer.Serialize(experimentalGraph, new JsonSerializerOptions { WriteIndented = false }));
+        await WriteInputManifestAsync("serialized-cell-graph-complete",
+            outsideCitiesPath, outsideCitiesBeforePath, experimentalGraphPath);
+        await SaveCheckpoint("experimental-cell-graph-persisted", new
+        {
+            bytes = new FileInfo(experimentalGraphPath).Length,
+            cellCount = experimentalCellPayload.Count,
+            adjacencyCount = reconstructedAdjacencyPairs.Count,
+            inputManifest = Path.GetFileName(inputManifestPath),
+            cellGraphSha256 = ComputeFileSha256(experimentalGraphPath)
+        });
+
         object? ToVisualGeoJson(Geometry geometry)
         {
             if (geometry.IsEmpty) return null;
@@ -605,29 +809,64 @@ static partial class VoronoiLab
             return new { type = "Feature", properties = data, geometry = ToVisualGeoJson(geometry) };
         }
 
+        var territoryFeatureTimer = Stopwatch.StartNew();
         var territoryFeatures = new List<object>();
+        var territoryFeatureIndex = 0;
         foreach (var item in publishedTerritories.OrderBy(item => item.Key, StringComparer.Ordinal))
+        {
             territoryFeatures.Add(Feature("published-source-territory", item.Value,
                 new Dictionary<string, object?> { ["territoryCode"] = item.Key }));
+            territoryFeatureIndex++;
+            if (territoryFeatureIndex % 100 == 0)
+                Console.WriteLine($"Phase 1.3: viewer territory layers {territoryFeatureIndex:N0}/972; {territoryFeatureTimer.Elapsed.TotalSeconds:F1}s.");
+        }
         foreach (var item in baselineMasks.OrderBy(item => item.Key, StringComparer.Ordinal))
+        {
             territoryFeatures.Add(Feature("baseline-mask", item.Value,
                 new Dictionary<string, object?> { ["territoryCode"] = item.Key }));
+            territoryFeatureIndex++;
+            if (territoryFeatureIndex % 100 == 0)
+                Console.WriteLine($"Phase 1.3: viewer territory layers {territoryFeatureIndex:N0}/972; {territoryFeatureTimer.Elapsed.TotalSeconds:F1}s.");
+        }
         foreach (var item in masks.OrderBy(item => item.Key, StringComparer.Ordinal))
+        {
             territoryFeatures.Add(Feature("experimental-mask", item.Value,
                 new Dictionary<string, object?> { ["territoryCode"] = item.Key }));
+            territoryFeatureIndex++;
+            if (territoryFeatureIndex % 100 == 0)
+                Console.WriteLine($"Phase 1.3: viewer territory layers {territoryFeatureIndex:N0}/972; {territoryFeatureTimer.Elapsed.TotalSeconds:F1}s.");
+        }
         foreach (var item in rebuiltTerritories.OrderBy(item => item.Key, StringComparer.Ordinal))
+        {
             territoryFeatures.Add(Feature("method-b-reconstructed-territory", item.Value,
                 new Dictionary<string, object?> { ["territoryCode"] = item.Key }));
+            territoryFeatureIndex++;
+            if (territoryFeatureIndex % 100 == 0)
+                Console.WriteLine($"Phase 1.3: viewer territory layers {territoryFeatureIndex:N0}/972; {territoryFeatureTimer.Elapsed.TotalSeconds:F1}s.");
+        }
+        await SaveCheckpoint("viewer-territory-base-layers-complete", new
+        {
+            featureCount = territoryFeatures.Count,
+            elapsedMilliseconds = territoryFeatureTimer.ElapsedMilliseconds
+        });
 
+        var maskCorrectionTimer = Stopwatch.StartNew();
         var maskCorrectionRows = new List<object>();
+        var methodBTerritoryMetrics = topologyContext.TerritoryMetrics.ToDictionary(
+            row => (string)row.GetType().GetProperty("territoryCode")!.GetValue(row)!,
+            row => row,
+            StringComparer.Ordinal);
+        var maskCorrectionIndex = 0;
         foreach (var code in masks.Keys.OrderBy(code => code, StringComparer.Ordinal))
         {
+            maskCorrectionIndex++;
             if (!baselineMasks.TryGetValue(code, out var baseline)) continue;
             var corrected = masks[code];
-            var gained = SafeDifference(corrected, baseline);
-            var lost = SafeDifference(baseline, corrected);
-            var gainedArea = GeometryAreaKm2(gained);
-            var lostArea = GeometryAreaKm2(lost);
+            var baselineEqual = corrected.EqualsTopologically(baseline);
+            var gained = baselineEqual ? GeometryFactory.CreatePolygon() : SafeDifference(corrected, baseline);
+            var lost = baselineEqual ? GeometryFactory.CreatePolygon() : SafeDifference(baseline, corrected);
+            var gainedArea = baselineEqual ? 0 : GeometryAreaKm2(gained);
+            var lostArea = baselineEqual ? 0 : GeometryAreaKm2(lost);
             maskCorrectionRows.Add(new { territoryCode = code, gainedAreaKm2 = gainedArea, lostAreaKm2 = lostArea });
             if (gainedArea > 0.000001)
                 territoryFeatures.Add(Feature("surface-gained", gained,
@@ -636,17 +875,35 @@ static partial class VoronoiLab
                 territoryFeatures.Add(Feature("surface-lost", lost,
                     new Dictionary<string, object?> { ["territoryCode"] = code, ["areaKm2"] = lostArea, ["comparison"] = "baseline-minus-corrected" }));
 
-            var methodBGained = SafeDifference(rebuiltTerritories[code], corrected);
-            var methodBLost = SafeDifference(corrected, rebuiltTerritories[code]);
-            var methodBGainedArea = GeometryAreaKm2(methodBGained);
-            var methodBLostArea = GeometryAreaKm2(methodBLost);
+            var methodBMetric = methodBTerritoryMetrics[code];
+            var methodBGainedArea = Convert.ToDouble(methodBMetric.GetType().GetProperty("gainedAreaKm2")!.GetValue(methodBMetric), CultureInfo.InvariantCulture);
+            var methodBLostArea = Convert.ToDouble(methodBMetric.GetType().GetProperty("lostAreaKm2")!.GetValue(methodBMetric), CultureInfo.InvariantCulture);
+            var methodBGained = methodBGainedArea > 0.000001
+                ? SafeDifference(rebuiltTerritories[code], corrected) : GeometryFactory.CreatePolygon();
+            var methodBLost = methodBLostArea > 0.000001
+                ? SafeDifference(corrected, rebuiltTerritories[code]) : GeometryFactory.CreatePolygon();
             if (methodBGainedArea > 0.000001)
                 territoryFeatures.Add(Feature("surface-gained", methodBGained,
                     new Dictionary<string, object?> { ["territoryCode"] = code, ["areaKm2"] = methodBGainedArea, ["comparison"] = "method-b-minus-mask" }));
             if (methodBLostArea > 0.000001)
                 territoryFeatures.Add(Feature("surface-lost", methodBLost,
                     new Dictionary<string, object?> { ["territoryCode"] = code, ["areaKm2"] = methodBLostArea, ["comparison"] = "mask-minus-method-b" }));
+            if (maskCorrectionIndex % 25 == 0)
+            {
+                Console.WriteLine($"Phase 1.3: mask difference visualization {maskCorrectionIndex:N0}/243; {maskCorrectionTimer.Elapsed.TotalSeconds:F1}s.");
+                await SaveCheckpoint("mask-difference-visualization-in-progress", new
+                {
+                    completedTerritories = maskCorrectionIndex, totalTerritories = masks.Count,
+                    featureCount = territoryFeatures.Count,
+                    elapsedMilliseconds = maskCorrectionTimer.ElapsedMilliseconds
+                });
+            }
         }
+        await SaveCheckpoint("mask-difference-visualization-complete", new
+        {
+            territoryCount = maskCorrectionRows.Count,
+            elapsedMilliseconds = maskCorrectionTimer.ElapsedMilliseconds
+        });
         var territoryGeoJson = JsonSerializer.Serialize(new
         {
             type = "FeatureCollection",
@@ -655,98 +912,207 @@ static partial class VoronoiLab
             features = territoryFeatures
         }, new JsonSerializerOptions { WriteIndented = false });
         var territoryPath = Path.Combine(outDir, "global-frontier-inspection-territories.geojson");
-        await File.WriteAllTextAsync(territoryPath, territoryGeoJson);
+        await SaveCheckpoint("territory-geojson-write-started", new
+        {
+            featureCount = territoryFeatures.Count,
+            estimatedCharacters = territoryGeoJson.Length
+        });
+        await AtomicWriteAsync(territoryPath, territoryGeoJson);
+        await WriteInputManifestAsync("territory-geometries-complete",
+            graphPath, outsideCitiesPath, outsideCitiesBeforePath, experimentalGraphPath, territoryPath);
+        await SaveCheckpoint("territory-geojson-write-complete", new
+        {
+            featureCount = territoryFeatures.Count,
+            bytes = new FileInfo(territoryPath).Length
+        });
 
         var topologyFeatures = new List<object>();
+        var sourceOverlapFeatures = new List<object>();
+        var rebuiltOverlapFeatures = new List<object>();
         var territorialTopologyTimer = Stopwatch.StartNew();
         var territorialAdjacencyIntersectionExceptionCount = 0;
         var territorialAdjacencyIntersectionExceptionSamples = new List<string>();
-        var sourceMaskUnion = UnaryUnionOp.Union(masks.Values.ToArray());
-        var rebuiltMaskUnion = UnaryUnionOp.Union(rebuiltTerritories.Values.ToArray());
-        var sourceMaskCoastline = sourceMaskUnion.Boundary;
-        var rebuiltMaskCoastline = rebuiltMaskUnion.Boundary;
+        var spatialVisualizationCacheMissCount = 0;
+        var sourceMaskUnion = topologyContext.SourceMaskUnion;
+        var rebuiltMaskUnion = topologyContext.RebuiltMaskUnion;
         foreach (var line in EnumerateLines(sourceMaskUnion.Boundary))
             topologyFeatures.Add(Feature("coastline", line, new Dictionary<string, object?> { ["version"] = "experimental-mask" }));
         foreach (var line in EnumerateLines(rebuiltMaskUnion.Boundary))
             topologyFeatures.Add(Feature("coastline", line, new Dictionary<string, object?> { ["version"] = "method-b" }));
-        var territorialAdjacencies = new List<string>();
-        var toleranceAdjacencies = new List<string>();
-        var maskValues = masks.OrderBy(item => item.Key, StringComparer.Ordinal).ToArray();
-        for (var i = 0; i < maskValues.Length; i++)
-        for (var j = i + 1; j < maskValues.Length; j++)
+        var territorialAdjacencies = topologyContext.SourceExactAdjacencies.ToList();
+        var toleranceAdjacencies = topologyContext.SourceToleranceAdjacencies.ToList();
+        var topologyFeatureTimer = Stopwatch.StartNew();
+        void AddAdjacencyFeature(string key, bool reconstructed, bool exact)
         {
-            if (!maskValues[i].Value.EnvelopeInternal.Intersects(maskValues[j].Value.EnvelopeInternal)) continue;
+            var pair = key.Split('-', 2);
+            if (pair.Length != 2) return;
+            var geometries = reconstructed ? rebuiltTerritories : masks;
+            if (!geometries.TryGetValue(pair[0], out var first) || !geometries.TryGetValue(pair[1], out var second)) return;
+            var layer = reconstructed ? "reconstructed-shared-border" : "shared-border";
+            var toleranceLayer = reconstructed ? "reconstructed-tolerance-only-adjacency" : "tolerance-only-adjacency";
+            var exactFlag = exact;
             Geometry shared;
-            try { shared = maskValues[i].Value.Boundary.Intersection(maskValues[j].Value.Boundary); }
-            catch
+            double? exactLengthDegrees = null;
+            if (exact)
             {
-                territorialAdjacencyIntersectionExceptionCount++;
-                if (territorialAdjacencyIntersectionExceptionSamples.Count < 100)
-                    territorialAdjacencyIntersectionExceptionSamples.Add(maskValues[i].Key + "-" + maskValues[j].Key);
-                continue;
-            }
-            var length = EnumerateLines(shared).Sum(line => line.Length);
-            var key = maskValues[i].Key + "-" + maskValues[j].Key;
-            if (length > 1e-6)
-            {
-                territorialAdjacencies.Add(key);
-                topologyFeatures.Add(Feature("shared-border", shared, new Dictionary<string, object?>
+                var geometryCache = reconstructed
+                    ? topologyContext.RebuiltExactAdjacencyGeometries
+                    : topologyContext.SourceExactAdjacencyGeometries;
+                if (geometryCache.TryGetValue(key, out var cachedBoundary))
                 {
-                    ["territoryA"] = maskValues[i].Key, ["territoryB"] = maskValues[j].Key,
-                    ["exact"] = true, ["lengthDegrees"] = length
-                }));
-            }
-            else if (ShareBoundarySegment(maskValues[i].Value, maskValues[j].Value))
-            {
-                toleranceAdjacencies.Add(key);
-                var nearest = DistanceOp.NearestPoints(maskValues[i].Value.Boundary, maskValues[j].Value.Boundary);
-                var connector = nearest.Length > 1 ? GeometryFactory.CreateLineString(nearest) : shared;
-                topologyFeatures.Add(Feature("tolerance-only-adjacency", connector, new Dictionary<string, object?>
+                    shared = cachedBoundary.Geometry;
+                    exactLengthDegrees = cachedBoundary.LengthDegrees;
+                }
+                else
                 {
-                    ["territoryA"] = maskValues[i].Key, ["territoryB"] = maskValues[j].Key, ["exact"] = false,
-                    ["category"] = "tolerance-adjacency", ["severity"] = "low"
-                }));
-            }
-        }
-        var reconstructedTerritorialAdjacencies = new List<string>();
-        var reconstructedToleranceAdjacencies = new List<string>();
-        var rebuiltValues = rebuiltTerritories.OrderBy(item => item.Key, StringComparer.Ordinal).ToArray();
-        for (var i = 0; i < rebuiltValues.Length; i++)
-        for (var j = i + 1; j < rebuiltValues.Length; j++)
-        {
-            if (!rebuiltValues[i].Value.EnvelopeInternal.Intersects(rebuiltValues[j].Value.EnvelopeInternal)) continue;
-            Geometry shared;
-            try { shared = rebuiltValues[i].Value.Boundary.Intersection(rebuiltValues[j].Value.Boundary); }
-            catch
-            {
-                territorialAdjacencyIntersectionExceptionCount++;
-                if (territorialAdjacencyIntersectionExceptionSamples.Count < 100)
-                    territorialAdjacencyIntersectionExceptionSamples.Add("method-B:" + rebuiltValues[i].Key + "-" + rebuiltValues[j].Key);
-                continue;
-            }
-            var length = EnumerateLines(shared).Sum(line => line.Length);
-            var key = rebuiltValues[i].Key + "-" + rebuiltValues[j].Key;
-            if (length > 1e-6)
-            {
-                reconstructedTerritorialAdjacencies.Add(key);
-                topologyFeatures.Add(Feature("reconstructed-shared-border", shared, new Dictionary<string, object?>
-                {
-                    ["territoryA"] = rebuiltValues[i].Key, ["territoryB"] = rebuiltValues[j].Key,
-                    ["exact"] = true, ["lengthDegrees"] = length
-                }));
-            }
-            else if (ShareBoundarySegment(rebuiltValues[i].Value, rebuiltValues[j].Value))
-            {
-                reconstructedToleranceAdjacencies.Add(key);
-                var nearest = DistanceOp.NearestPoints(rebuiltValues[i].Value.Boundary, rebuiltValues[j].Value.Boundary);
-                var connector = nearest.Length > 1 ? GeometryFactory.CreateLineString(nearest) : shared;
-                topologyFeatures.Add(Feature("reconstructed-tolerance-only-adjacency", connector,
-                    new Dictionary<string, object?>
+                    spatialVisualizationCacheMissCount++;
+                    try
                     {
-                        ["territoryA"] = rebuiltValues[i].Key, ["territoryB"] = rebuiltValues[j].Key,
-                        ["exact"] = false
-                    }));
+                        shared = first.Boundary.Intersection(second.Boundary);
+                        exactLengthDegrees = EnumerateLines(shared).Sum(line => line.Length);
+                    }
+                    catch (Exception error)
+                    {
+                        territorialAdjacencyIntersectionExceptionCount++;
+                        if (territorialAdjacencyIntersectionExceptionSamples.Count < 100)
+                            territorialAdjacencyIntersectionExceptionSamples.Add((reconstructed ? "method-B:" : "") + key + ": " + error.Message);
+                        return;
+                    }
+                }
             }
+            else
+            {
+                var nearest = DistanceOp.NearestPoints(first.Boundary, second.Boundary);
+                shared = nearest.Length > 1 ? GeometryFactory.CreateLineString(nearest) : first.Boundary;
+            }
+            topologyFeatures.Add(Feature(exact ? layer : toleranceLayer, shared, new Dictionary<string, object?>
+            {
+                ["territoryA"] = pair[0], ["territoryB"] = pair[1], ["exact"] = exactFlag,
+                ["lengthDegrees"] = exactLengthDegrees,
+                ["category"] = exact ? "shared-border" : "tolerance-adjacency",
+                ["severity"] = exact ? "info" : "low"
+            }));
+        }
+        for (var i = 0; i < territorialAdjacencies.Count; i++)
+        {
+            AddAdjacencyFeature(territorialAdjacencies[i], reconstructed: false, exact: true);
+            if ((i + 1) % 50 == 0)
+                await SaveCheckpoint("source-adjacency-visualization-in-progress", new
+                {
+                    completedAdjacencies = i + 1, totalAdjacencies = territorialAdjacencies.Count,
+                    elapsedMilliseconds = territorialTopologyTimer.ElapsedMilliseconds
+                });
+        }
+        foreach (var key in toleranceAdjacencies) AddAdjacencyFeature(key, reconstructed: false, exact: false);
+
+        var reconstructedTerritorialAdjacencies = topologyContext.RebuiltExactAdjacencies.ToList();
+        var reconstructedToleranceAdjacencies = topologyContext.RebuiltToleranceAdjacencies.ToList();
+        for (var i = 0; i < reconstructedTerritorialAdjacencies.Count; i++)
+        {
+            AddAdjacencyFeature(reconstructedTerritorialAdjacencies[i], reconstructed: true, exact: true);
+            if ((i + 1) % 50 == 0)
+                await SaveCheckpoint("method-b-adjacency-visualization-in-progress", new
+                {
+                    completedAdjacencies = i + 1, totalAdjacencies = reconstructedTerritorialAdjacencies.Count,
+                    elapsedMilliseconds = territorialTopologyTimer.ElapsedMilliseconds
+                });
+        }
+        foreach (var key in reconstructedToleranceAdjacencies) AddAdjacencyFeature(key, reconstructed: true, exact: false);
+        var rebuiltOverlapRows = topologyContext.RebuiltOverlaps;
+        var methodBOverlapPairCount = rebuiltOverlapRows.Count(row =>
+        {
+            var area = row.GetType().GetProperty("areaKm2")?.GetValue(row);
+            return area is not null && Convert.ToDouble(area, CultureInfo.InvariantCulture) > 0;
+        });
+
+        /* Precomputed by the method-B qualification immediately above.  Reuse its exact
+           adjacency/overlap audits here so the visualization export does not run the
+           same 243×243 overlay a second time. */
+        var territoryMaskOverlapRows = topologyContext.SourceOverlaps;
+        var territoryMaskOverlapPairCount = territoryMaskOverlapRows.Count(row =>
+        {
+            var area = row.GetType().GetProperty("areaKm2")?.GetValue(row);
+            return area is not null && Convert.ToDouble(area, CultureInfo.InvariantCulture) > 0;
+        });
+        var territoryMaskPairwiseOverlapAreaKm2 = territoryMaskOverlapRows.Sum(row =>
+        {
+            var area = row.GetType().GetProperty("areaKm2")?.GetValue(row);
+            return area is null ? 0 : Convert.ToDouble(area, CultureInfo.InvariantCulture);
+        });
+        foreach (var row in territoryMaskOverlapRows)
+        {
+            var type = row.GetType();
+            if (type.GetProperty("areaKm2")?.GetValue(row) is not double areaKm2 || areaKm2 <= 0) continue;
+            var firstCode = (string)type.GetProperty("a")!.GetValue(row)!;
+            var secondCode = (string)type.GetProperty("b")!.GetValue(row)!;
+            if (!masks.TryGetValue(firstCode, out var first) || !masks.TryGetValue(secondCode, out var second)) continue;
+            Geometry overlap;
+            try
+            {
+                if (!topologyContext.SourceOverlapGeometries.TryGetValue(firstCode + "-" + secondCode, out overlap!))
+                {
+                    spatialVisualizationCacheMissCount++;
+                    overlap = first.Intersection(second);
+                }
+            }
+            catch
+            {
+                territorialAdjacencyIntersectionExceptionCount++;
+                if (territorialAdjacencyIntersectionExceptionSamples.Count < 100)
+                    territorialAdjacencyIntersectionExceptionSamples.Add(firstCode + "-" + secondCode + ": overlap visualization failed");
+                continue;
+            }
+            var overlapFeature = Feature("territory-overlap", overlap, new Dictionary<string, object?>
+            {
+                ["territoryA"] = firstCode,
+                ["territoryB"] = secondCode,
+                ["areaKm2"] = areaKm2,
+                ["category"] = "mask-overlap",
+                ["severity"] = areaKm2 >= 10000 ? "critical" : areaKm2 >= 1 ? "high" : "low"
+            });
+            topologyFeatures.Add(overlapFeature);
+            sourceOverlapFeatures.Add(overlapFeature);
+        }
+        await SaveCheckpoint("source-topology-visualization-complete", new
+        {
+            exactAdjacencies = territorialAdjacencies.Count,
+            toleranceOnlyAdjacencies = toleranceAdjacencies.Count,
+            positiveOverlapPairs = territoryMaskOverlapPairCount,
+            methodBOverlapPairs = methodBOverlapPairCount,
+            sourceExactAdjacencyGeometryCacheEntries = topologyContext.SourceExactAdjacencyGeometries.Count,
+            methodBExactAdjacencyGeometryCacheEntries = topologyContext.RebuiltExactAdjacencyGeometries.Count,
+            overlapGeometryCacheEntries = topologyContext.SourceOverlapGeometries.Count + topologyContext.RebuiltOverlapGeometries.Count,
+            cacheMissCount = spatialVisualizationCacheMissCount,
+            elapsedMilliseconds = topologyFeatureTimer.ElapsedMilliseconds
+        });
+        foreach (var row in rebuiltOverlapRows)
+        {
+            var type = row.GetType();
+            if (type.GetProperty("areaKm2")?.GetValue(row) is not double areaKm2 || areaKm2 <= 0) continue;
+            var firstCode = (string)type.GetProperty("a")!.GetValue(row)!;
+            var secondCode = (string)type.GetProperty("b")!.GetValue(row)!;
+            if (!rebuiltTerritories.TryGetValue(firstCode, out var first) ||
+                !rebuiltTerritories.TryGetValue(secondCode, out var second)) continue;
+            Geometry overlap;
+            try
+            {
+                if (!topologyContext.RebuiltOverlapGeometries.TryGetValue(firstCode + "-" + secondCode, out overlap!))
+                {
+                    spatialVisualizationCacheMissCount++;
+                    overlap = first.Intersection(second);
+                }
+            }
+            catch { continue; }
+            var overlapFeature = Feature("reconstructed-territory-overlap", overlap, new Dictionary<string, object?>
+            {
+                ["territoryA"] = firstCode,
+                ["territoryB"] = secondCode,
+                ["areaKm2"] = areaKm2,
+                ["category"] = "method-b-mask-overlap",
+                ["severity"] = areaKm2 >= 10000 ? "critical" : areaKm2 >= 1 ? "high" : "low"
+            });
+            topologyFeatures.Add(overlapFeature);
+            rebuiltOverlapFeatures.Add(overlapFeature);
         }
         var sourceTerritoryAdjacencySet = territorialAdjacencies.Concat(toleranceAdjacencies)
             .ToHashSet(StringComparer.Ordinal);
@@ -774,8 +1140,11 @@ static partial class VoronoiLab
         }
         var exactMaskSet = territorialAdjacencies.ToHashSet(StringComparer.Ordinal);
         var historicalAdjacencyReview = new List<object>();
+        var historicalAdjacencyTimer = Stopwatch.StartNew();
+        var historicalAdjacencyIndex = 0;
         foreach (var key in publishedTerritoryAdjacencies.OrderBy(value => value, StringComparer.Ordinal))
         {
+            historicalAdjacencyIndex++;
             var codes = key.Split('-', 2);
             if (codes.Length != 2 || !baselineMasks.TryGetValue(codes[0], out var baselineA) ||
                 !baselineMasks.TryGetValue(codes[1], out var baselineB) ||
@@ -814,7 +1183,22 @@ static partial class VoronoiLab
                     ["baselineMaskExact"] = baselineExact, ["gapMeters"] = gapMeters,
                     ["category"] = "adjacency-delta", ["severity"] = "medium"
                 }));
+            if (historicalAdjacencyIndex % 25 == 0)
+            {
+                Console.WriteLine($"Phase 1.3: historical adjacency review {historicalAdjacencyIndex:N0}/{publishedTerritoryAdjacencies.Length}; {historicalAdjacencyTimer.Elapsed.TotalSeconds:F1}s.");
+                await SaveCheckpoint("historical-adjacency-review-in-progress", new
+                {
+                    completedPairs = historicalAdjacencyIndex,
+                    totalPairs = publishedTerritoryAdjacencies.Length,
+                    elapsedMilliseconds = historicalAdjacencyTimer.ElapsedMilliseconds
+                });
+            }
         }
+        await SaveCheckpoint("historical-adjacency-review-complete", new
+        {
+            reviewedPairs = historicalAdjacencyIndex,
+            elapsedMilliseconds = historicalAdjacencyTimer.ElapsedMilliseconds
+        });
 
         bool BaselineMaskAdjacency(Geometry a, Geometry b)
         {
@@ -854,7 +1238,12 @@ static partial class VoronoiLab
             elapsedMilliseconds = territorialTopologyMilliseconds
         });
         var topologyPath = Path.Combine(outDir, "global-frontier-inspection-topology.geojson");
-        await File.WriteAllTextAsync(topologyPath, JsonSerializer.Serialize(new
+        await SaveCheckpoint("topology-geojson-write-started", new
+        {
+            featureCount = topologyFeatures.Count,
+            elapsedMilliseconds = territorialTopologyMilliseconds
+        });
+        await AtomicWriteAsync(topologyPath, JsonSerializer.Serialize(new
         {
             type = "FeatureCollection",
             metadata = new
@@ -871,62 +1260,18 @@ static partial class VoronoiLab
                 territorialAdjacencyIntersectionExceptionCount,
                 territorialAdjacencyIntersectionExceptionSamples,
                 lostTerritoryAdjacencies, addedTerritoryAdjacencies,
-                coastlineDifferenceKm = LengthKm(sourceMaskCoastline.SymmetricDifference(rebuiltMaskCoastline))
+            coastlineDifferenceKm = topologyContext.CoastlineDifferenceKm
             },
             features = topologyFeatures
         }));
-
-        var experimentalGraph = new
+        await SaveCheckpoint("topology-geojson-write-complete", new
         {
-            schema = "world-conquest.experimental-geographic-graph.v1",
-            generatedAtUtc = DateTime.UtcNow,
-            variant,
-            sourceGraphSha256 = graphSha256,
-            cells = experimentalCellPayload,
-            edges = reconstructedAdjacencyPairs.OrderBy(pair => pair.A).ThenBy(pair => pair.B).Select(pair =>
-            {
-                var cityA = cityById[pair.A];
-                var cityB = cityById[pair.B];
-                var ownerA = ownerCodeByCityId.TryGetValue(pair.A, out var oa) ? oa : territoryByCityId[pair.A];
-                var ownerB = ownerCodeByCityId.TryGetValue(pair.B, out var ob) ? ob : territoryByCityId[pair.B];
-                return new
-                {
-                    a = pair.A, b = pair.B,
-                    foreign = !string.Equals(ownerA, ownerB, StringComparison.OrdinalIgnoreCase),
-                    aOwner = ownerA, bOwner = ownerB,
-                    territoryA = territoryByCityId[pair.A], territoryB = territoryByCityId[pair.B],
-                    km = Math.Round(Geo.Km(cityA, cityB), 1)
-                };
-            }).ToArray()
-        };
-        var experimentalGraphPath = Path.Combine(outDir, "global-frontier-experimental-voronoi-graph.json");
-        await File.WriteAllTextAsync(experimentalGraphPath,
-            JsonSerializer.Serialize(experimentalGraph, new JsonSerializerOptions { WriteIndented = false }));
-
-        var outsideCitiesPath = Path.Combine(outDir, "global-frontier-city-mask-inventory.json");
-        await File.WriteAllTextAsync(outsideCitiesPath,
-            JsonSerializer.Serialize(new
-            {
-                schema = "world-conquest.city-mask-inventory.v1",
-                generatedAtUtc = DateTime.UtcNow,
-                variant,
-                sourceGraphSha256 = graphSha256,
-                distanceBuckets = new[] { "0-10m", "10-100m", "100m-1km", "1-10km", ">10km" },
-                totalOutsideExpectedMask = uncoveredCities.Count,
-                cities = uncoveredCities
-            }, new JsonSerializerOptions { WriteIndented = true }));
-        var outsideCitiesBeforePath = Path.Combine(outDir, "global-frontier-city-mask-inventory-before.json");
-        await File.WriteAllTextAsync(outsideCitiesBeforePath,
-            JsonSerializer.Serialize(new
-            {
-                schema = "world-conquest.city-mask-inventory.v1",
-                generatedAtUtc = DateTime.UtcNow,
-                variant = "baseline-no-POSTAL-Crimea-exclusive-from-RU",
-                sourceGraphSha256 = graphSha256,
-                distanceBuckets = new[] { "0-10m", "10-100m", "100m-1km", "1-10km", ">10km" },
-                totalOutsideExpectedMask = baselineInventory.Rows.Count,
-                cities = baselineInventory.Rows
-            }, new JsonSerializerOptions { WriteIndented = true }));
+            featureCount = topologyFeatures.Count,
+            bytes = new FileInfo(topologyPath).Length,
+            elapsedMilliseconds = territorialTopologyMilliseconds
+        });
+        await WriteInputManifestAsync("territory-topology-complete",
+            graphPath, outsideCitiesPath, outsideCitiesBeforePath, experimentalGraphPath, territoryPath, topologyPath);
 
         string CsvValue(object? value)
         {
@@ -945,7 +1290,7 @@ static partial class VoronoiLab
         var inventoryFields = new[]
         {
             "id", "name", "territoryCode", "ownerCode", "latitude", "longitude", "population",
-            "distanceMeters", "distanceDegrees", "distanceTier", "nearestPointOnExpectedMask",
+            "distanceMeters", "distanceDegrees", "distanceTier", "distanceMethod", "distanceReliability", "distanceReliabilityFlags", "nearestPointOnExpectedMask",
             "coveredByOtherTerritoryMasks", "nearestAlternativeTerritoryCode", "nearestAlternativeDistanceMeters",
             "frontierCandidate", "coastalOrIslandCandidate", "geographicContextCandidate",
             "probableCause", "proposedCorrection", "confidence"
@@ -958,7 +1303,7 @@ static partial class VoronoiLab
             csv.AppendLine(string.Join(",", inventoryFields.Select(field =>
                 CsvValue(rowElement.TryGetProperty(field, out var value) ? value.ToString() : ""))));
         }
-        await File.WriteAllTextAsync(inventoryCsvPath, csv.ToString());
+        await AtomicWriteAsync(inventoryCsvPath, csv.ToString());
 
         var inventoryBeforeCsvPath = Path.Combine(outDir, "global-frontier-city-mask-inventory-before.csv");
         var beforeCsv = new StringBuilder();
@@ -969,33 +1314,12 @@ static partial class VoronoiLab
             beforeCsv.AppendLine(string.Join(",", inventoryFields.Select(field =>
                 CsvValue(rowElement.TryGetProperty(field, out var value) ? value.ToString() : ""))));
         }
-        await File.WriteAllTextAsync(inventoryBeforeCsvPath, beforeCsv.ToString());
+        await AtomicWriteAsync(inventoryBeforeCsvPath, beforeCsv.ToString());
 
         var diagnostics = new List<object>();
         var phaseCellsById = phaseCells.ToDictionary(item => item.City.Id);
-        var orderedMasks = masks.OrderBy(item => item.Key, StringComparer.Ordinal).ToArray();
-        var territoryMaskOverlapPairCount = 0;
-        var territoryMaskPairwiseOverlapAreaKm2 = 0.0;
-        for (var i = 0; i < orderedMasks.Length; i++)
-        for (var j = i + 1; j < orderedMasks.Length; j++)
-        {
-            if (!orderedMasks[i].Value.EnvelopeInternal.Intersects(orderedMasks[j].Value.EnvelopeInternal)) continue;
-            Geometry overlap;
-            try { overlap = orderedMasks[i].Value.Intersection(orderedMasks[j].Value); }
-            catch { continue; }
-            if (overlap.IsEmpty || overlap.Area <= 0) continue;
-            var overlapAreaKm2 = GeometryAreaKm2(overlap);
-            territoryMaskOverlapPairCount++;
-            territoryMaskPairwiseOverlapAreaKm2 += overlapAreaKm2;
-            diagnostics.Add(Feature("territory-overlap", overlap, new Dictionary<string, object?>
-            {
-                ["territoryA"] = orderedMasks[i].Key,
-                ["territoryB"] = orderedMasks[j].Key,
-                ["areaKm2"] = overlapAreaKm2,
-                ["category"] = "mask-overlap",
-                ["severity"] = overlapAreaKm2 >= 10000 ? "critical" : overlapAreaKm2 >= 1 ? "high" : "low"
-            }));
-        }
+        diagnostics.AddRange(sourceOverlapFeatures);
+        diagnostics.AddRange(rebuiltOverlapFeatures);
 
         diagnostics.AddRange(overlapDiagnostics.Select(row =>
         {
@@ -1006,7 +1330,8 @@ static partial class VoronoiLab
                 [cellA] = phaseCellsById[cellA],
                 [cellB] = phaseCellsById[cellB]
             };
-            var geometry = pair[cellA].Geometry.Intersection(pair[cellB].Geometry);
+            var key = cellA <= cellB ? (cellA, cellB) : (cellB, cellA);
+            var geometry = cellOverlapGeometries[key];
             var sameTerritory = (bool)row.GetType().GetProperty("sameTerritory")!.GetValue(row)!;
             var areaKm2 = (double)row.GetType().GetProperty("areaKm2")!.GetValue(row)!;
             return Feature("cell-overlap", geometry, new Dictionary<string, object?>
@@ -1032,7 +1357,7 @@ static partial class VoronoiLab
             {
                 Console.WriteLine($"Phase 1.3: source-cell component audit {sourceCellIndex:N0}/{graphCells.Length:N0}; " +
                     $"large components={sourceOutsideComponents.Count:N0}; {sourceOutsideTimer.Elapsed.TotalSeconds:F1}s.");
-                File.WriteAllText(checkpointPath, JsonSerializer.Serialize(new
+                AtomicWrite(checkpointPath, JsonSerializer.Serialize(new
                 {
                     schema = "world-conquest.phase13-checkpoint.v1", status = "running",
                     stage = "published-cell-off-mask-components", scanned = sourceCellIndex,
@@ -1134,13 +1459,36 @@ static partial class VoronoiLab
 
         var allTerritoryAreaMetrics = perTerritoryCellCoverage;
         var cellUnionTimer = Stopwatch.StartNew();
-        var nonEmptyCellGeometries = phaseCells.Select(item => item.Geometry).Where(geometry => !geometry.IsEmpty).ToArray();
+        await SaveCheckpoint("world-cell-union-started", new
+        {
+            inputCellCount = phaseCells.Count,
+            nonEmptyCellCount = phaseCells.Count(item => !item.Geometry.IsEmpty),
+            elapsedMilliseconds = cellUnionTimer.ElapsedMilliseconds
+        });
+        var nonEmptyCellGeometries = perTerritoryCellUnions.Values.Where(geometry => !geometry.IsEmpty).ToArray();
         var generatedCellUnion = nonEmptyCellGeometries.Length == 0
             ? GeometryFactory.CreatePolygon()
             : UnaryUnionOp.Union(nonEmptyCellGeometries);
         if (!generatedCellUnion.IsValid) generatedCellUnion = generatedCellUnion.Buffer(0);
+        await SaveCheckpoint("world-cell-union-complete", new
+        {
+            inputCellCount = nonEmptyCellGeometries.Length,
+            componentCount = CountPolygonParts(generatedCellUnion),
+            elapsedMilliseconds = cellUnionTimer.ElapsedMilliseconds
+        });
+        await SaveCheckpoint("world-cell-coverage-difference-started", new
+        {
+            generatedCellUnionAreaKm2 = GeometryAreaKm2(generatedCellUnion),
+            sourceMaskUnionAreaKm2 = GeometryAreaKm2(sourceMaskUnion)
+        });
         var maskWorldGain = SafeDifference(generatedCellUnion, sourceMaskUnion);
         var maskWorldLoss = SafeDifference(sourceMaskUnion, generatedCellUnion);
+        await SaveCheckpoint("world-cell-coverage-difference-complete", new
+        {
+            gainedCoverageKm2 = GeometryAreaKm2(maskWorldGain),
+            lostCoverageKm2 = GeometryAreaKm2(maskWorldLoss),
+            elapsedMilliseconds = cellUnionTimer.ElapsedMilliseconds
+        });
         (int Count, double AreaKm2) AddWorldUnionHoleDiagnostics(Geometry union, string version)
         {
             var count = 0;
@@ -1165,9 +1513,23 @@ static partial class VoronoiLab
         var sourceWorldHoles = AddWorldUnionHoleDiagnostics(sourceMaskUnion, "corrected-territory-mask-union");
         var generatedWorldHoles = AddWorldUnionHoleDiagnostics(generatedCellUnion, "serialized-regenerated-cell-union");
         var diagnosticsPath = Path.Combine(outDir, "global-frontier-inspection-diagnostics.geojson");
-        await File.WriteAllTextAsync(diagnosticsPath,
+        await SaveCheckpoint("diagnostics-geojson-write-started", new
+        {
+            featureCount = diagnostics.Count,
+            elapsedMilliseconds = cellUnionTimer.ElapsedMilliseconds
+        });
+        await AtomicWriteAsync(diagnosticsPath,
             JsonSerializer.Serialize(new { type = "FeatureCollection", features = diagnostics }));
         var worldCellCoverageMilliseconds = cellUnionTimer.ElapsedMilliseconds;
+        await SaveCheckpoint("diagnostics-geojson-write-complete", new
+        {
+            featureCount = diagnostics.Count,
+            bytes = new FileInfo(diagnosticsPath).Length,
+            elapsedMilliseconds = worldCellCoverageMilliseconds
+        });
+        await WriteInputManifestAsync("viewer-data-complete",
+            graphPath, outsideCitiesPath, outsideCitiesBeforePath, inventoryCsvPath, inventoryBeforeCsvPath,
+            experimentalGraphPath, territoryPath, topologyPath, diagnosticsPath);
         var sourceExactEdgeSet = sourceEdgeSet;
         var exactCellEdgeSet = exactCellAdjacencyPairs;
         var toleranceCellEdgeSet = toleranceOnlyCellAdjacencyPairs;
@@ -1225,6 +1587,8 @@ static partial class VoronoiLab
             variant,
             sourceGraphSha256 = graphSha256,
             sourceHashes,
+            inputManifestFile = Path.GetFileName(inputManifestPath),
+            inputManifestSha256 = ComputeFileSha256(inputManifestPath),
             regionalNaturalEarthFeatures,
             exclusiveTerritoryCorrections,
             abuMusaCorrection,
@@ -1237,7 +1601,7 @@ static partial class VoronoiLab
                 pairwiseOverlapAreaKm2 = territoryMaskPairwiseOverlapAreaKm2,
                 sourceWorldUnionHoleCount = sourceWorldHoles.Count,
                 sourceWorldUnionHoleAreaKm2 = sourceWorldHoles.AreaKm2,
-                coastlineDifferenceKm = LengthKm(sourceMaskCoastline.SymmetricDifference(rebuiltMaskCoastline))
+                coastlineDifferenceKm = topologyContext.CoastlineDifferenceKm
             },
             maskCorrections = maskCorrectionRows,
             territoryReconstruction = new
@@ -1248,14 +1612,19 @@ static partial class VoronoiLab
                 invalidTerritories = rebuiltTerritories.Where(item => !item.Value.IsValid || item.Value.IsEmpty).Select(item => item.Key).ToArray(),
                 topologicallyEqualTerritoryCount = masks.Count(item => rebuiltTerritories.TryGetValue(item.Key, out var output) &&
                     output.EqualsTopologically(item.Value)),
-                gainedAreaKm2 = allTerritoryAreaMetrics.Sum(row => (double)row.GetType().GetProperty("gainedAreaKm2")!.GetValue(row)!),
-                lostAreaKm2 = allTerritoryAreaMetrics.Sum(row => (double)row.GetType().GetProperty("lostAreaKm2")!.GetValue(row)!),
+                gainedAreaKm2 = topologyContext.TerritoryMetrics.Sum(row =>
+                    Convert.ToDouble(row.GetType().GetProperty("gainedAreaKm2")!.GetValue(row), CultureInfo.InvariantCulture)),
+                lostAreaKm2 = topologyContext.TerritoryMetrics.Sum(row =>
+                    Convert.ToDouble(row.GetType().GetProperty("lostAreaKm2")!.GetValue(row), CultureInfo.InvariantCulture)),
+                territories = topologyContext.TerritoryMetrics,
                 lostAdjacencies = lostTerritoryAdjacencies,
                 addedAdjacencies = addedTerritoryAdjacencies,
                 exactMaskAdjacencyCount = territorialAdjacencies.Count,
                 toleranceOnlyMaskAdjacencyCount = toleranceAdjacencies.Count,
                 exactMethodBAdjacencyCount = reconstructedTerritorialAdjacencies.Count,
                 toleranceOnlyMethodBAdjacencyCount = reconstructedToleranceAdjacencies.Count,
+                sourceOverlaps = territoryMaskOverlapRows,
+                methodBOverlaps = rebuiltOverlapRows,
                 historicalGraphAdjacencyCount = publishedTerritoryAdjacencies.Length,
                 lostHistoricalAdjacencies,
                 addedHistoricalAdjacencies
@@ -1337,6 +1706,14 @@ static partial class VoronoiLab
                 territoryCoverage = allTerritoryAreaMetrics,
                 doualaValidation
             },
+            territoryCellCoverage = new
+            {
+                gainedAreaKm2 = allTerritoryAreaMetrics.Sum(row =>
+                    Convert.ToDouble(row.GetType().GetProperty("gainedAreaKm2")!.GetValue(row), CultureInfo.InvariantCulture)),
+                lostAreaKm2 = allTerritoryAreaMetrics.Sum(row =>
+                    Convert.ToDouble(row.GetType().GetProperty("lostAreaKm2")!.GetValue(row), CultureInfo.InvariantCulture)),
+                territoryMetrics = allTerritoryAreaMetrics
+            },
             files = new[]
             {
                 Path.GetFileName(territoryPath),
@@ -1347,12 +1724,14 @@ static partial class VoronoiLab
                 Path.GetFileName(inventoryCsvPath),
                 Path.GetFileName(inventoryBeforeCsvPath),
                 Path.GetFileName(diagnosticsPath),
+                Path.GetFileName(inputManifestPath),
                 Path.GetFileName(checkpointPath)
             },
             timings = new
             {
                 sourceGraphLoadingMilliseconds = sourceGraphMilliseconds,
-                territorialAdjacencyAndCoastlineMilliseconds = territorialTopologyMilliseconds,
+                candidateTerritorialAdjacencyAndCoastlineMilliseconds = topologyContext.CandidateAdjacencyAndCoastlineValidationMilliseconds,
+                territorialTopologyVisualizationMilliseconds = territorialTopologyMilliseconds,
                 cityInventoryMilliseconds = inventoryMilliseconds,
                 baselineCityInventoryMilliseconds = baselineInventory.ElapsedMilliseconds,
                 correctedCityInventoryMilliseconds = correctedInventory.ElapsedMilliseconds,
@@ -1371,9 +1750,9 @@ static partial class VoronoiLab
             processWorkingSetBytes = Process.GetCurrentProcess().WorkingSet64
         };
         var manifestPath = Path.Combine(outDir, "global-frontier-inspection-manifest.json");
-        await File.WriteAllTextAsync(manifestPath,
+        await AtomicWriteAsync(manifestPath,
             JsonSerializer.Serialize(manifest, new JsonSerializerOptions { WriteIndented = true }));
-        await File.WriteAllTextAsync(checkpointPath, JsonSerializer.Serialize(new
+        await AtomicWriteAsync(checkpointPath, JsonSerializer.Serialize(new
         {
             schema = "world-conquest.phase13-checkpoint.v1",
             status = "completed",
@@ -1459,6 +1838,28 @@ static partial class VoronoiLab
                     maximumDot = Math.Max(maximumDot, Dot(candidate));
             }
             return radiusMeters * Math.Acos(Math.Clamp(maximumDot, -1.0, 1.0));
+        }
+
+        Coordinate[] NearestPointsAccountingForAntimeridian(Coordinate coordinate, Geometry geometry)
+        {
+            var query = GeometryFactory.CreatePoint(coordinate);
+            var nearest = DistanceOp.NearestPoints(query, geometry);
+            var nearestDistance = nearest.Length > 1 ? HaversineMeters(coordinate, nearest[1]) : double.PositiveInfinity;
+            if (Math.Abs(coordinate.X) < 170 && geometry.EnvelopeInternal.Width <= 180) return nearest;
+
+            for (var shift = -1; shift <= 1; shift += 2)
+            {
+                var shiftedQuery = GeometryFactory.CreatePoint(new Coordinate(coordinate.X + shift * 360, coordinate.Y));
+                var candidate = DistanceOp.NearestPoints(shiftedQuery, geometry);
+                if (candidate.Length < 2) continue;
+                var candidateDistance = HaversineMeters(coordinate, candidate[1]);
+                if (candidateDistance < nearestDistance)
+                {
+                    nearest = candidate;
+                    nearestDistance = candidateDistance;
+                }
+            }
+            return nearest;
         }
 
         static double HaversineMeters(Coordinate a, Coordinate b)

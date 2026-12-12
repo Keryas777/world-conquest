@@ -7,6 +7,7 @@ const htmlPath = path.join(root, 'index.html');
 const outputPath = path.join(root, 'phase13-standalone.html');
 const assetNames = [
   'voronoi-graph.json',
+  'global-frontier-phase13-input-manifest.json',
   'global-frontier-inspection-manifest.json',
   'global-frontier-inspection-territories.geojson',
   'global-frontier-inspection-topology.geojson',
@@ -26,6 +27,23 @@ async function main() {
   const html = fs.readFileSync(htmlPath, 'utf8');
   const payload = Object.fromEntries(assetNames.map(name => [name, readJson(name)]));
   const manifest = payload['global-frontier-inspection-manifest.json'];
+  const inputManifest = payload['global-frontier-phase13-input-manifest.json'];
+  const inputManifestBytes = fs.readFileSync(path.join(root, 'global-frontier-phase13-input-manifest.json'));
+  const inputManifestSha256 = crypto.createHash('sha256').update(inputManifestBytes).digest('hex');
+  if (inputManifest.status !== 'complete' || inputManifest.stage !== 'viewer-data-complete' ||
+      inputManifestSha256 !== manifest.inputManifestSha256 ||
+      inputManifest.branchSha !== manifest.branchSha ||
+      inputManifest.variant !== manifest.variant ||
+      inputManifest.sourceGraphSha256 !== manifest.sourceGraphSha256)
+    throw new Error('Phase 1.3 export inputs do not match the completed qualification manifest.');
+  for (const item of inputManifest.files || []) {
+    const file = path.join(root, item.name);
+    if (!fs.existsSync(file)) throw new Error(`Missing checkpoint input: ${file}`);
+    const stat = fs.statSync(file);
+    if (stat.size !== item.bytes) throw new Error(`Checkpoint input size mismatch: ${item.name}`);
+    const digest = crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+    if (digest !== item.sha256) throw new Error(`Checkpoint input hash mismatch: ${item.name}`);
+  }
   if (payload['voronoi-graph.json'].cells?.length !== 9895 ||
       payload['global-frontier-experimental-voronoi-graph.json'].cells?.length !== 9895 ||
       manifest.territoryReconstruction?.topologicallyEqualTerritoryCount !== 243)

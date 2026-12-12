@@ -1162,6 +1162,12 @@ static partial class VoronoiLab
         bool phase13Qualification = false)
     {
         var total = Stopwatch.StartNew();
+        void AtomicWriteCheckpoint(string path, string contents)
+        {
+            var temporaryPath = path + ".tmp";
+            File.WriteAllText(temporaryPath, contents);
+            File.Move(temporaryPath, path, overwrite: true);
+        }
         const double adjacencyLengthFloorDegrees = 1e-6;
         const double areaReportFloorKm2 = 1e-9;
         var focusedCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -1699,7 +1705,7 @@ static partial class VoronoiLab
                 {
                     Console.WriteLine($"Phase 1.3: {variant} mask seed audit {processedTerritories}/{wanted.Count}; " +
                         $"elapsed={total.Elapsed.TotalMinutes:F1} min, working-set={Process.GetCurrentProcess().WorkingSet64:N0} bytes.");
-                    File.WriteAllText(Path.Combine(outDir, "global-frontier-phase13-checkpoint.json"),
+                    AtomicWriteCheckpoint(Path.Combine(outDir, "global-frontier-phase13-checkpoint.json"),
                         JsonSerializer.Serialize(new
                         {
                             schema = "world-conquest.phase13-checkpoint.v1", status = "running",
@@ -1739,12 +1745,12 @@ static partial class VoronoiLab
                             pairTopologyMilliseconds = pairTopology.ElapsedMilliseconds,
                             processWorkingSetBytes = Process.GetCurrentProcess().WorkingSet64
                         };
-                        File.WriteAllText(Path.Combine(outDir, "global-frontier-territory-source-provenance.json"),
+                        AtomicWriteCheckpoint(Path.Combine(outDir, "global-frontier-territory-source-provenance.json"),
                             JsonSerializer.Serialize(checkpoint, new JsonSerializerOptions { WriteIndented = true }));
                     }
                     if (phase13Qualification && total.Elapsed > TimeSpan.FromMinutes(19))
                     {
-                        File.WriteAllText(Path.Combine(outDir, "global-frontier-phase13-checkpoint.json"),
+                        AtomicWriteCheckpoint(Path.Combine(outDir, "global-frontier-phase13-checkpoint.json"),
                             JsonSerializer.Serialize(new
                             {
                                 schema = "world-conquest.phase13-checkpoint.v1", status = "running",
@@ -1954,7 +1960,7 @@ static partial class VoronoiLab
             };
             Directory.CreateDirectory(outDir);
             var adjacencyDeltaOutputPath = Path.Combine(outDir, "global-frontier-territory-source-provenance.json");
-            await File.WriteAllTextAsync(adjacencyDeltaOutputPath,
+            AtomicWriteCheckpoint(adjacencyDeltaOutputPath,
                 JsonSerializer.Serialize(adjacencyDeltaReport, new JsonSerializerOptions { WriteIndented = true }));
             Console.WriteLine(
                 $"Territory adjacency delta audit saved: {adjacencyDeltaOutputPath}; " +
@@ -1981,7 +1987,7 @@ static partial class VoronoiLab
         var componentsWhollyCoveredByOtherTerritory = 0;
         var outsideExpectedMaskAreaKm2 = 0.0;
         Console.WriteLine($"Published-cell component geography audit started for {cells.Length:N0} cells.");
-        File.WriteAllText(Path.Combine(outDir, "global-frontier-territory-source-provenance.json"),
+        AtomicWriteCheckpoint(Path.Combine(outDir, "global-frontier-territory-source-provenance.json"),
             JsonSerializer.Serialize(new
             {
                 schemaVersion = 1, status = "checkpoint", experimentalOnly = true,
@@ -2010,7 +2016,7 @@ static partial class VoronoiLab
                         .Take(50).ToArray(),
                     processWorkingSetBytes = Process.GetCurrentProcess().WorkingSet64
                 };
-                File.WriteAllText(Path.Combine(outDir, "global-frontier-territory-source-provenance.json"),
+                AtomicWriteCheckpoint(Path.Combine(outDir, "global-frontier-territory-source-provenance.json"),
                     JsonSerializer.Serialize(checkpoint, new JsonSerializerOptions { WriteIndented = true }));
             }
 
@@ -2117,7 +2123,7 @@ static partial class VoronoiLab
             elapsedMilliseconds = cellComponentAuditWatch.ElapsedMilliseconds,
             processWorkingSetBytes = Process.GetCurrentProcess().WorkingSet64
         };
-        File.WriteAllText(Path.Combine(outDir, "global-frontier-territory-source-provenance.json"),
+        AtomicWriteCheckpoint(Path.Combine(outDir, "global-frontier-territory-source-provenance.json"),
             JsonSerializer.Serialize(new
             {
                 schemaVersion = 1, status = "checkpoint", experimentalOnly = true,
@@ -2428,7 +2434,8 @@ static partial class VoronoiLab
 
         Directory.CreateDirectory(outDir);
         var outputPath = Path.Combine(outDir, "global-frontier-territory-source-provenance.json");
-        await File.WriteAllTextAsync(outputPath, JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }));
+        AtomicWriteCheckpoint(outputPath,
+            JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }));
         Console.WriteLine(
             $"Territory provenance audit saved: {outputPath}; {targetFeatureAudit.Count} focused feature records, " +
             $"{total.Elapsed.TotalSeconds:F1}s, working set={Process.GetCurrentProcess().WorkingSet64:N0} bytes.");
@@ -2472,8 +2479,10 @@ static partial class VoronoiLab
                 processWorkingSetBytes = Process.GetCurrentProcess().WorkingSet64,
                 details
             };
-            await File.WriteAllTextAsync(outputPath,
+            var temporaryPath = outputPath + ".tmp";
+            await File.WriteAllTextAsync(temporaryPath,
                 JsonSerializer.Serialize(snapshot, new JsonSerializerOptions { WriteIndented = true }));
+            File.Move(temporaryPath, outputPath, overwrite: true);
             Console.WriteLine($"Candidate B checkpoint: {checkpointStage}, elapsed={total.Elapsed.TotalSeconds:F1}s.");
             if (phase13TotalTimer is not null && phase13TotalTimer.Elapsed > TimeSpan.FromMinutes(19))
                 throw new TimeoutException($"Phase 1.3 time budget reached during candidate B {checkpointStage}; provenance checkpoint saved.");
@@ -2584,7 +2593,14 @@ static partial class VoronoiLab
             });
         }
 
-        List<object> ExactAdjacencies(IReadOnlyDictionary<string, Geometry> geometries)
+        var phase13SourceExactAdjacencyGeometries = new Dictionary<string, Phase13AdjacencyGeometry>(StringComparer.Ordinal);
+        var phase13RebuiltExactAdjacencyGeometries = new Dictionary<string, Phase13AdjacencyGeometry>(StringComparer.Ordinal);
+        var phase13SourceOverlapGeometries = new Dictionary<string, Geometry>(StringComparer.Ordinal);
+        var phase13RebuiltOverlapGeometries = new Dictionary<string, Geometry>(StringComparer.Ordinal);
+
+        List<object> ExactAdjacencies(
+            IReadOnlyDictionary<string, Geometry> geometries,
+            Dictionary<string, Phase13AdjacencyGeometry>? geometryCache = null)
         {
             var values = geometries.OrderBy(item => item.Key, StringComparer.Ordinal).ToArray();
             var pairs = new List<object>();
@@ -2595,8 +2611,13 @@ static partial class VoronoiLab
                 try
                 {
                     var shared = values[i].Value.Boundary.Intersection(values[j].Value.Boundary);
-                    if (Lines(shared).Sum(line => line.Length) > 1e-6)
+                    var lengthDegrees = Lines(shared).Sum(line => line.Length);
+                    if (lengthDegrees > 1e-6)
+                    {
                         pairs.Add(new { a = values[i].Key, b = values[j].Key });
+                        if (geometryCache is not null)
+                            geometryCache[values[i].Key + "-" + values[j].Key] = new(shared, lengthDegrees);
+                    }
                 }
                 catch { }
             }
@@ -2622,7 +2643,9 @@ static partial class VoronoiLab
             return pairs;
         }
 
-        List<object> PositiveAreaOverlaps(IReadOnlyDictionary<string, Geometry> geometries)
+        List<object> PositiveAreaOverlaps(
+            IReadOnlyDictionary<string, Geometry> geometries,
+            Dictionary<string, Geometry>? geometryCache = null)
         {
             var values = geometries.OrderBy(item => item.Key, StringComparer.Ordinal).ToArray();
             var pairs = new List<object>();
@@ -2635,12 +2658,14 @@ static partial class VoronoiLab
                     var overlap = values[i].Value.Intersection(values[j].Value);
                     if (overlap.IsEmpty || overlap.Area <= 0) continue;
                     var bounds = overlap.EnvelopeInternal;
+                    var key = values[i].Key + "-" + values[j].Key;
                     pairs.Add(new
                     {
                         a = values[i].Key, b = values[j].Key,
                         areaKm2 = GeometryAreaKm2(overlap),
                         bounds = new { minX = bounds.MinX, minY = bounds.MinY, maxX = bounds.MaxX, maxY = bounds.MaxY }
                     });
+                    if (geometryCache is not null) geometryCache[key] = overlap;
                 }
                 catch (Exception error)
                 {
@@ -2660,8 +2685,10 @@ static partial class VoronoiLab
             var sourceUnion = CandidateUnion(masks.Values);
             var sourceTopology = Stopwatch.StartNew();
             Console.WriteLine($"Candidate B {auditLabel}: source adjacency and overlap audit started for {masks.Count} masks.");
-            List<string> ExactAdjacencyKeys(IReadOnlyDictionary<string, Geometry> geometries) =>
-                ExactAdjacencies(geometries).Select(item =>
+            List<string> ExactAdjacencyKeys(
+                IReadOnlyDictionary<string, Geometry> geometries,
+                Dictionary<string, Phase13AdjacencyGeometry>? geometryCache = null) =>
+                ExactAdjacencies(geometries, geometryCache).Select(item =>
                 {
                     var type = item.GetType();
                     return (string)type.GetProperty("a")!.GetValue(item)! + "-" +
@@ -2669,9 +2696,11 @@ static partial class VoronoiLab
                 }).ToList();
             var candidateVariantType = candidateVariant?.GetType();
             var precomputedAdjacencies = candidateVariantType?.GetProperty("exactAdjacencies")?.GetValue(candidateVariant) as IEnumerable<string>;
-            var sourceAdjacencies = precomputedAdjacencies ?? ExactAdjacencyKeys(masks);
+            var sourceAdjacencies = precomputedAdjacencies ?? ExactAdjacencyKeys(masks,
+                phase13Context is null ? null : phase13SourceExactAdjacencyGeometries);
             var precomputedOverlaps = candidateVariantType?.GetProperty("overlaps")?.GetValue(candidateVariant) as IEnumerable<object>;
-            var sourceOverlaps = precomputedOverlaps ?? PositiveAreaOverlaps(masks);
+            var sourceOverlaps = precomputedOverlaps ?? PositiveAreaOverlaps(masks,
+                phase13Context is null ? null : phase13SourceOverlapGeometries);
             var precomputedToleranceAdjacencies = candidateVariantType?.GetProperty("toleranceOnlyAdjacencies")?.GetValue(candidateVariant) as IEnumerable<string>;
             var sourceToleranceOnlyAdjacencies = precomputedToleranceAdjacencies ??
                 ToleranceOnlyAdjacencyKeys(masks, sourceAdjacencies);
@@ -2935,7 +2964,8 @@ static partial class VoronoiLab
             var rebuiltUnion = CandidateUnion(rebuilt.Values);
             var gainedWorldCoverageKm2 = GeometryAreaKm2(CandidateDifference(rebuiltUnion, sourceUnion));
             var lostWorldCoverageKm2 = GeometryAreaKm2(CandidateDifference(sourceUnion, rebuiltUnion));
-            var rebuiltAdjacencyObjects = ExactAdjacencies(rebuilt);
+            var rebuiltAdjacencyObjects = ExactAdjacencies(rebuilt,
+                phase13Context is null ? null : phase13RebuiltExactAdjacencyGeometries);
             var rebuiltAdjacencies = rebuiltAdjacencyObjects.Select(item =>
             {
                 var type = item.GetType();
@@ -2951,7 +2981,8 @@ static partial class VoronoiLab
             try { coastlineDifferenceKm = LengthKm(sourceUnion.Boundary.SymmetricDifference(rebuiltUnion.Boundary)); }
             catch { }
 
-            var outputOverlaps = PositiveAreaOverlaps(rebuilt);
+            var outputOverlaps = PositiveAreaOverlaps(rebuilt,
+                phase13Context is null ? null : phase13RebuiltOverlapGeometries);
             var candidateOutputValidationMilliseconds = phase.ElapsedMilliseconds;
             object? phase13InspectionArtifacts = null;
             if (phase13Context is not null)
@@ -2972,6 +3003,22 @@ static partial class VoronoiLab
                     phase13Context.RegionalNaturalEarthFeatures,
                     phase13Context.ExclusiveTerritoryCorrections,
                     phase13Context.AbuMusaCorrection,
+                    new Phase13TopologyContext(
+                        sourceUnion,
+                        rebuiltUnion,
+                        sourceAdjacencies.ToArray(),
+                        sourceToleranceOnlyAdjacencies.ToArray(),
+                        rebuiltAdjacencies,
+                        rebuiltToleranceOnlyAdjacencies.ToArray(),
+                        sourceOverlaps.ToArray(),
+                        outputOverlaps.ToArray(),
+                        phase13SourceExactAdjacencyGeometries,
+                        phase13RebuiltExactAdjacencyGeometries,
+                        phase13SourceOverlapGeometries,
+                        phase13RebuiltOverlapGeometries,
+                        perTerritory.ToArray(),
+                        coastlineDifferenceKm,
+                        candidateOutputValidationMilliseconds),
                     phase13TotalTimer);
             }
             var resultSummary = new
