@@ -66,6 +66,9 @@ static partial class VoronoiLab
         var checkpointPath = Path.Combine(outDir, "global-frontier-phase13-checkpoint.json");
         var inputManifestPath = Path.Combine(outDir, "global-frontier-phase13-input-manifest.json");
         string graphSha256 = "";
+        var branchSha = Environment.GetEnvironmentVariable("WORLD_CONQUEST_BRANCH_SHA") ??
+            Environment.GetEnvironmentVariable("GITHUB_SHA") ?? "local-unpinned";
+        const string calculationVersion = "method-b-phase13-v3";
         void AtomicWrite(string path, string contents)
         {
             var temporaryPath = path + ".tmp";
@@ -103,9 +106,8 @@ static partial class VoronoiLab
                 status = string.Equals(completedStage, "viewer-data-complete", StringComparison.Ordinal)
                     ? "complete" : "partial",
                 stage = completedStage,
-                calculationVersion = "method-b-phase13-v2",
-                branchSha = Environment.GetEnvironmentVariable("WORLD_CONQUEST_BRANCH_SHA") ??
-                    Environment.GetEnvironmentVariable("GITHUB_SHA") ?? "local-unpinned",
+                calculationVersion,
+                branchSha,
                 variant,
                 sourceGraphSha256 = graphSha256,
                 exactAdjacencyThresholdDegrees = 1e-6,
@@ -589,59 +591,255 @@ static partial class VoronoiLab
             elapsedMilliseconds = cellTerritoryCoverageTimer.ElapsedMilliseconds
         });
         var cellCoveragePath = Path.Combine(outDir, "global-frontier-inspection-cell-coverage.geojson");
+        var cellCoverageProgressPath = Path.Combine(outDir, "global-frontier-inspection-cell-coverage.progress.ndjson");
+        var cellCoverageProgressMetadataPath = Path.Combine(outDir, "global-frontier-inspection-cell-coverage.progress.json");
+        var cellCoverageCompatibilityPayload = JsonSerializer.Serialize(new
+        {
+            calculationVersion,
+            variant,
+            sourceGraphSha256 = graphSha256,
+            sourceHashes
+        });
+        var cellCoverageCompatibilitySha256 = Convert.ToHexString(SHA256.HashData(
+            Encoding.UTF8.GetBytes(cellCoverageCompatibilityPayload))).ToLowerInvariant();
+        var expectedCellCoverageKeys = perTerritoryCellCoverageDifferences
+            .Select(item => $"{item.TerritoryCode}|{item.Layer}")
+            .ToHashSet(StringComparer.Ordinal);
+        var persistedCellCoverageKeys = new HashSet<string>(StringComparer.Ordinal);
+        var resumedFromBranchSha = (string?)null;
+        var progressCompatible = false;
+        if (File.Exists(cellCoverageProgressPath) && File.Exists(cellCoverageProgressMetadataPath))
+        {
+            try
+            {
+                using var progressMetadata = JsonDocument.Parse(await File.ReadAllTextAsync(cellCoverageProgressMetadataPath));
+                var progressRoot = progressMetadata.RootElement;
+                progressCompatible =
+                    progressRoot.TryGetProperty("calculationVersion", out var progressVersion) &&
+                    progressVersion.GetString() == calculationVersion &&
+                    progressRoot.TryGetProperty("variant", out var progressVariant) &&
+                    progressVariant.GetString() == variant &&
+                    progressRoot.TryGetProperty("sourceGraphSha256", out var progressGraphSha) &&
+                    progressGraphSha.GetString() == graphSha256 &&
+                    progressRoot.TryGetProperty("compatibilitySha256", out var progressCompatibilitySha) &&
+                    progressCompatibilitySha.GetString() == cellCoverageCompatibilitySha256;
+                if (progressCompatible)
+                {
+                    if (progressRoot.TryGetProperty("branchSha", out var progressBranchSha))
+                        resumedFromBranchSha = progressBranchSha.GetString();
+                    var validLineCount = 0;
+                    var invalidTail = false;
+                    foreach (var line in File.ReadLines(cellCoverageProgressPath))
+                    {
+                        try
+                        {
+                            var separator = line.IndexOf('\t');
+                            if (separator != 64) throw new InvalidDataException("Malformed coverage progress record.");
+                            var digest = line[..separator];
+                            var featureJson = line[(separator + 1)..];
+                            var actualDigest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(featureJson)))
+                                .ToLowerInvariant();
+                            if (!string.Equals(digest, actualDigest, StringComparison.Ordinal))
+                                throw new InvalidDataException("Coverage progress record checksum mismatch.");
+                            using var featureDocument = JsonDocument.Parse(featureJson);
+                            var properties = featureDocument.RootElement.GetProperty("properties");
+                            var key = $"{properties.GetProperty("territoryCode").GetString()}|{properties.GetProperty("layer").GetString()}";
+                            if (!expectedCellCoverageKeys.Contains(key) || !persistedCellCoverageKeys.Add(key))
+                                throw new InvalidDataException("Unexpected or duplicate coverage progress feature.");
+                            validLineCount++;
+                        }
+                        catch
+                        {
+                            invalidTail = true;
+                            break;
+                        }
+                    }
+                    if (invalidTail)
+                    {
+                        var recoveredPath = cellCoverageProgressPath + ".recovered";
+                        await using (var recoveredStream = new FileStream(recoveredPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                        await using (var recoveredWriter = new StreamWriter(recoveredStream, new UTF8Encoding(false), 65536))
+                        {
+                            var copied = 0;
+                            foreach (var line in File.ReadLines(cellCoverageProgressPath))
+                            {
+                                if (copied++ >= validLineCount) break;
+                                await recoveredWriter.WriteLineAsync(line);
+                            }
+                            await recoveredWriter.FlushAsync();
+                            recoveredStream.Flush(flushToDisk: true);
+                        }
+                        File.Move(recoveredPath, cellCoverageProgressPath, overwrite: true);
+                    }
+                }
+            }
+            catch
+            {
+                progressCompatible = false;
+                persistedCellCoverageKeys.Clear();
+                resumedFromBranchSha = null;
+            }
+        }
+        if (!progressCompatible)
+        {
+            persistedCellCoverageKeys.Clear();
+            resumedFromBranchSha = null;
+            await AtomicWriteAsync(cellCoverageProgressPath, string.Empty);
+        }
+        var cellCoverageProgressTimer = Stopwatch.StartNew();
         await SaveCheckpoint("cell-coverage-geojson-export-started", new
         {
             territoryCount = perTerritoryCellCoverage.Count,
-            differenceGeometryCount = perTerritoryCellCoverageDifferences.Count
+            differenceGeometryCount = perTerritoryCellCoverageDifferences.Count,
+            compatiblePersistedGeometryCount = persistedCellCoverageKeys.Count,
+            resumedFromBranchSha,
+            progressFile = Path.GetFileName(cellCoverageProgressPath)
         });
-        var cellCoverageFeatures = perTerritoryCellCoverageDifferences.Select(item => new
+        async Task PersistCoverageProgressMetadataAsync(string status)
         {
-            type = "Feature",
-            properties = new
+            await AtomicWriteAsync(cellCoverageProgressMetadataPath, JsonSerializer.Serialize(new
             {
-                territoryCode = item.TerritoryCode,
-                areaKm2 = item.AreaKm2,
-                comparison = item.Layer == "cell-coverage-gained"
-                    ? "regenerated-cell-union-minus-experimental-mask"
-                    : "experimental-mask-minus-regenerated-cell-union",
-                category = item.Layer,
-                severity = item.AreaKm2 >= 10000 ? "critical" : item.AreaKm2 >= 100 ? "high" : item.AreaKm2 >= 1 ? "medium" : "low",
-                layer = item.Layer
-            },
-            geometry = GeometryToGeoJson(item.Geometry)
-        }).ToArray();
-        await AtomicWriteAsync(cellCoveragePath, JsonSerializer.Serialize(new
-        {
-            type = "FeatureCollection",
-            metadata = new
-            {
-                schema = "world-conquest.phase13-cell-coverage.v1",
-                status = "stage-complete",
-                stage = "per-territory-cell-coverage-complete",
-                generatedAtUtc = DateTime.UtcNow,
-                branchSha = Environment.GetEnvironmentVariable("WORLD_CONQUEST_BRANCH_SHA") ??
-                    Environment.GetEnvironmentVariable("GITHUB_SHA") ?? "local-unpinned",
+                schema = "world-conquest.phase13-cell-coverage-progress.v1",
+                status,
+                calculationVersion,
+                branchSha,
+                resumedFromBranchSha,
                 variant,
                 sourceGraphSha256 = graphSha256,
-                sourceMaskPositiveAreaOverlapPairCount = topologyContext.SourceOverlapGeometries.Count,
-                territoryCount = perTerritoryCellCoverage.Count,
-                gainedAreaKm2 = perTerritoryCellGainedAreaKm2,
-                lostAreaKm2 = perTerritoryCellLostAreaKm2,
-                differenceGeometryCount = cellCoverageFeatures.Length,
-                elapsedMilliseconds = cellTerritoryCoverageTimer.ElapsedMilliseconds,
-                territoryMetrics = perTerritoryCellCoverage
-            },
-            features = cellCoverageFeatures
-        }, new JsonSerializerOptions { WriteIndented = false }));
+                sourceHashes,
+                compatibilitySha256 = cellCoverageCompatibilitySha256,
+                persistedGeometryCount = persistedCellCoverageKeys.Count,
+                expectedGeometryCount = expectedCellCoverageKeys.Count,
+                progressFileSha256 = status == "complete" ? ComputeFileSha256(cellCoverageProgressPath) : null,
+                generatedAtUtc = DateTime.UtcNow
+            }, new JsonSerializerOptions { WriteIndented = true }));
+        }
+        await PersistCoverageProgressMetadataAsync("running");
+        var newlySerializedCoverageGeometryCount = 0;
+        var coverageFeatureOptions = new JsonSerializerOptions { WriteIndented = false };
+        await using (var progressStream = new FileStream(cellCoverageProgressPath, FileMode.Append, FileAccess.Write, FileShare.Read))
+        await using (var progressWriter = new StreamWriter(progressStream, new UTF8Encoding(false), 65536))
+        {
+            foreach (var item in perTerritoryCellCoverageDifferences)
+            {
+                var key = $"{item.TerritoryCode}|{item.Layer}";
+                if (persistedCellCoverageKeys.Contains(key)) continue;
+                var feature = new
+                {
+                    type = "Feature",
+                    properties = new
+                    {
+                        territoryCode = item.TerritoryCode,
+                        areaKm2 = item.AreaKm2,
+                        comparison = item.Layer == "cell-coverage-gained"
+                            ? "regenerated-cell-union-minus-experimental-mask"
+                            : "experimental-mask-minus-regenerated-cell-union",
+                        category = item.Layer,
+                        severity = item.AreaKm2 >= 10000 ? "critical" : item.AreaKm2 >= 100 ? "high" : item.AreaKm2 >= 1 ? "medium" : "low",
+                        layer = item.Layer
+                    },
+                    geometry = GeometryToGeoJson(item.Geometry)
+                };
+                var featureJson = JsonSerializer.Serialize(feature, coverageFeatureOptions);
+                var digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(featureJson))).ToLowerInvariant();
+                await progressWriter.WriteAsync(digest);
+                await progressWriter.WriteAsync('\t');
+                await progressWriter.WriteLineAsync(featureJson);
+                persistedCellCoverageKeys.Add(key);
+                newlySerializedCoverageGeometryCount++;
+                if (newlySerializedCoverageGeometryCount % 25 == 0)
+                {
+                    await progressWriter.FlushAsync();
+                    progressStream.Flush(flushToDisk: true);
+                    await PersistCoverageProgressMetadataAsync("running");
+                    await SaveCheckpoint("cell-coverage-geometry-export-progress", new
+                    {
+                        completedGeometryCount = persistedCellCoverageKeys.Count,
+                        expectedGeometryCount = expectedCellCoverageKeys.Count,
+                        newlySerializedCoverageGeometryCount,
+                        progressBytes = new FileInfo(cellCoverageProgressPath).Length,
+                        elapsedMilliseconds = cellCoverageProgressTimer.ElapsedMilliseconds,
+                        inputFile = Path.GetFileName(cellCoverageProgressPath),
+                        metadataFile = Path.GetFileName(cellCoverageProgressMetadataPath)
+                    });
+                    Console.WriteLine($"Phase 1.3: cell coverage GeoJSON persisted {persistedCellCoverageKeys.Count}/{expectedCellCoverageKeys.Count}; {cellCoverageProgressTimer.Elapsed.TotalSeconds:F1}s.");
+                }
+            }
+            await progressWriter.FlushAsync();
+            progressStream.Flush(flushToDisk: true);
+        }
+        if (persistedCellCoverageKeys.Count != expectedCellCoverageKeys.Count)
+            throw new InvalidOperationException($"Cell coverage export persisted {persistedCellCoverageKeys.Count}/{expectedCellCoverageKeys.Count} geometries.");
+        await PersistCoverageProgressMetadataAsync("complete");
+        async Task WriteFeatureCollectionFromProgressAsync(string outputPath, object metadata, string progressPath)
+        {
+            var temporaryPath = outputPath + ".tmp";
+            await using (var outputStream = new FileStream(temporaryPath, FileMode.Create, FileAccess.Write, FileShare.None))
+            await using (var outputWriter = new StreamWriter(outputStream, new UTF8Encoding(false), 65536))
+            {
+                await outputWriter.WriteAsync("{\"type\":\"FeatureCollection\",\"metadata\":");
+                await outputWriter.WriteAsync(JsonSerializer.Serialize(metadata, new JsonSerializerOptions { WriteIndented = false }));
+                await outputWriter.WriteAsync(",\"features\":[");
+                var firstFeature = true;
+                foreach (var line in File.ReadLines(progressPath))
+                {
+                    var separator = line.IndexOf('\t');
+                    if (separator != 64) throw new InvalidDataException("Malformed cell coverage progress record during final export.");
+                    if (!firstFeature) await outputWriter.WriteAsync(',');
+                    await outputWriter.WriteAsync(line[(separator + 1)..]);
+                    firstFeature = false;
+                }
+                await outputWriter.WriteAsync("]}");
+                await outputWriter.FlushAsync();
+                outputStream.Flush(flushToDisk: true);
+            }
+            File.Move(temporaryPath, outputPath, overwrite: true);
+        }
+        await SaveCheckpoint("cell-coverage-geojson-finalization-started", new
+        {
+            geometryCount = persistedCellCoverageKeys.Count,
+            elapsedMilliseconds = cellCoverageProgressTimer.ElapsedMilliseconds
+        });
+        var cellCoverageMetadata = new
+        {
+            schema = "world-conquest.phase13-cell-coverage.v1",
+            status = "stage-complete",
+            stage = "per-territory-cell-coverage-complete",
+            generatedAtUtc = DateTime.UtcNow,
+            branchSha,
+            resumedFromBranchSha,
+            calculationVersion,
+            variant,
+            sourceGraphSha256 = graphSha256,
+            sourceHashes,
+            sourceMaskPositiveAreaOverlapPairCount = topologyContext.SourceOverlapGeometries.Count,
+            territoryCount = perTerritoryCellCoverage.Count,
+            gainedAreaKm2 = perTerritoryCellGainedAreaKm2,
+            lostAreaKm2 = perTerritoryCellLostAreaKm2,
+            differenceGeometryCount = persistedCellCoverageKeys.Count,
+            elapsedMilliseconds = cellTerritoryCoverageTimer.ElapsedMilliseconds,
+            territoryMetrics = perTerritoryCellCoverage
+        };
+        await WriteFeatureCollectionFromProgressAsync(cellCoveragePath, cellCoverageMetadata, cellCoverageProgressPath);
+        await SaveCheckpoint("cell-coverage-geojson-export-complete", new
+        {
+            geometryCount = persistedCellCoverageKeys.Count,
+            bytes = new FileInfo(cellCoveragePath).Length,
+            sha256 = ComputeFileSha256(cellCoveragePath),
+            elapsedMilliseconds = cellCoverageProgressTimer.ElapsedMilliseconds
+        });
         await WriteInputManifestAsync("per-territory-cell-coverage-complete",
-            graphPath, outsideCitiesPath, outsideCitiesBeforePath, experimentalGraphPath, cellCoveragePath);
+            graphPath, outsideCitiesPath, outsideCitiesBeforePath, experimentalGraphPath,
+            cellCoveragePath, cellCoverageProgressPath, cellCoverageProgressMetadataPath);
         await SaveCheckpoint("per-territory-cell-coverage-persisted", new
         {
             file = Path.GetFileName(cellCoveragePath),
             bytes = new FileInfo(cellCoveragePath).Length,
             sha256 = ComputeFileSha256(cellCoveragePath),
             territoryCount = perTerritoryCellCoverage.Count,
-            differenceGeometryCount = cellCoverageFeatures.Length,
+            differenceGeometryCount = persistedCellCoverageKeys.Count,
+            progressFile = Path.GetFileName(cellCoverageProgressPath),
+            progressMetadataFile = Path.GetFileName(cellCoverageProgressMetadataPath),
             inputManifest = Path.GetFileName(inputManifestPath)
         });
 
@@ -996,7 +1194,7 @@ static partial class VoronoiLab
         });
         await AtomicWriteAsync(territoryPath, territoryGeoJson);
         await WriteInputManifestAsync("territory-geometries-complete",
-            graphPath, outsideCitiesPath, outsideCitiesBeforePath, experimentalGraphPath, territoryPath, cellCoveragePath);
+            graphPath, outsideCitiesPath, outsideCitiesBeforePath, experimentalGraphPath, territoryPath, cellCoveragePath, cellCoverageProgressPath, cellCoverageProgressMetadataPath);
         await SaveCheckpoint("territory-geojson-write-complete", new
         {
             featureCount = territoryFeatures.Count,
@@ -1349,7 +1547,7 @@ static partial class VoronoiLab
         });
         await WriteInputManifestAsync("territory-topology-complete",
             graphPath, outsideCitiesPath, outsideCitiesBeforePath, experimentalGraphPath,
-            territoryPath, topologyPath, cellCoveragePath);
+            territoryPath, topologyPath, cellCoveragePath, cellCoverageProgressPath, cellCoverageProgressMetadataPath);
 
         string CsvValue(object? value)
         {
@@ -1398,17 +1596,8 @@ static partial class VoronoiLab
         var phaseCellsById = phaseCells.ToDictionary(item => item.City.Id);
         diagnostics.AddRange(sourceOverlapFeatures);
         diagnostics.AddRange(rebuiltOverlapFeatures);
-        diagnostics.AddRange(perTerritoryCellCoverageDifferences.Select(item => Feature(item.Layer, item.Geometry,
-            new Dictionary<string, object?>
-            {
-                ["territoryCode"] = item.TerritoryCode,
-                ["areaKm2"] = item.AreaKm2,
-                ["comparison"] = item.Layer == "cell-coverage-gained"
-                    ? "regenerated-cell-union-minus-experimental-mask"
-                    : "experimental-mask-minus-regenerated-cell-union",
-                ["category"] = "cell-coverage",
-                ["severity"] = item.AreaKm2 >= 10000 ? "critical" : item.AreaKm2 >= 100 ? "high" : item.AreaKm2 >= 1 ? "medium" : "low"
-            })));
+        // Per-territory cell coverage geometries are persisted separately and loaded by the viewer.
+        // Keeping them out of this diagnostic collection prevents a second GeoJSON conversion.
 
         diagnostics.AddRange(overlapDiagnostics.Select(row =>
         {
@@ -1702,24 +1891,26 @@ static partial class VoronoiLab
                 status = "stage-complete",
                 stage = "world-cell-coverage-difference-complete",
                 generatedAtUtc = DateTime.UtcNow,
-                branchSha = Environment.GetEnvironmentVariable("WORLD_CONQUEST_BRANCH_SHA") ??
-                    Environment.GetEnvironmentVariable("GITHUB_SHA") ?? "local-unpinned",
+                branchSha,
+                calculationVersion,
                 variant,
                 sourceGraphSha256 = graphSha256,
+                sourceHashes,
                 method = coverageDifferenceMethod,
                 sourceMaskPositiveAreaOverlapPairCount,
                 sourceMaskUnionAreaKm2 = GeometryAreaKm2(sourceMaskUnion),
                 generatedCellUnionAreaKm2 = GeometryAreaKm2(generatedCellUnion),
                 gainedAreaKm2 = worldCoverageGainKm2,
                 lostAreaKm2 = worldCoverageLossKm2,
+                differenceGeometryCount = worldCoverageFeatures.Count,
                 worldAreaIdentityResidualKm2,
-                territoryMetrics = perTerritoryCellCoverage
+                territoryMetricsFile = Path.GetFileName(cellCoveragePath)
             },
             features = worldCoverageFeatures
         }, new JsonSerializerOptions { WriteIndented = false }));
         await WriteInputManifestAsync("world-cell-coverage-complete",
             graphPath, outsideCitiesPath, outsideCitiesBeforePath, experimentalGraphPath,
-            cellCoveragePath, worldCoveragePath);
+            cellCoveragePath, cellCoverageProgressPath, cellCoverageProgressMetadataPath, worldCoveragePath);
         await SaveCheckpoint("world-cell-coverage-persisted", new
         {
             file = Path.GetFileName(worldCoveragePath),
@@ -1731,20 +1922,7 @@ static partial class VoronoiLab
             differenceMethod = coverageDifferenceMethod,
             inputManifest = Path.GetFileName(inputManifestPath)
         });
-        if (!maskWorldGain.IsEmpty && worldCoverageGainKm2 > 0)
-            diagnostics.Add(Feature("world-cell-coverage-gained", maskWorldGain, new Dictionary<string, object?>
-            {
-                ["areaKm2"] = worldCoverageGainKm2,
-                ["category"] = "world-cell-coverage",
-                ["severity"] = worldCoverageGainKm2 >= 10000 ? "critical" : worldCoverageGainKm2 >= 100 ? "high" : worldCoverageGainKm2 >= 1 ? "medium" : "low"
-            }));
-        if (!maskWorldLoss.IsEmpty && worldCoverageLossKm2 > 0)
-            diagnostics.Add(Feature("world-cell-coverage-lost", maskWorldLoss, new Dictionary<string, object?>
-            {
-                ["areaKm2"] = worldCoverageLossKm2,
-                ["category"] = "world-cell-coverage",
-                ["severity"] = worldCoverageLossKm2 >= 10000 ? "critical" : worldCoverageLossKm2 >= 100 ? "high" : worldCoverageLossKm2 >= 1 ? "medium" : "low"
-            }));
+        // World coverage polygons are read from their dedicated C# GeoJSON file.
         (int Count, double AreaKm2) AddWorldUnionHoleDiagnostics(Geometry union, string version)
         {
             var count = 0;
@@ -1785,7 +1963,8 @@ static partial class VoronoiLab
         });
         await WriteInputManifestAsync("viewer-data-complete",
             graphPath, outsideCitiesPath, outsideCitiesBeforePath, inventoryCsvPath, inventoryBeforeCsvPath,
-            experimentalGraphPath, territoryPath, topologyPath, cellCoveragePath, worldCoveragePath, diagnosticsPath);
+            experimentalGraphPath, territoryPath, topologyPath, cellCoveragePath, cellCoverageProgressPath,
+            cellCoverageProgressMetadataPath, worldCoveragePath, diagnosticsPath);
         var sourceExactEdgeSet = sourceEdgeSet;
         var exactCellEdgeSet = exactCellAdjacencyPairs;
         var toleranceCellEdgeSet = toleranceOnlyCellAdjacencyPairs;

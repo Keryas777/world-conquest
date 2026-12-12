@@ -154,11 +154,14 @@
   function phaseCategoryForLayer(layer){if(layer==='city-outside-mask'||layer==='city-outside-mask-before')return'cities';if(layer==='territory-overlap'||layer==='cell-overlap')return'overlap';if(layer==='off-mask-cell-component')return'components';if(layer==='invalid-source-cell'||layer==='invalid-experimental-cell')return'invalid';if(layer==='world-union-hole')return'holes';if(layer==='world-cell-coverage-gained')return'cellCoverageGained';if(layer==='world-cell-coverage-lost')return'cellCoverageLost';if(layer==='cell-coverage-gained')return'cellTerritoryGained';if(layer==='cell-coverage-lost')return'cellTerritoryLost';return''}
   async function loadPhase13Data(){if(phase13Territories&&phase13Topology&&phase13Diagnostics&&phase13Manifest)return;if(phase13Loading)return phase13Loading;phase13Loading=(async()=>{
       const read=async file=>{const response=await fetchData(file);if(!response.ok)throw Error(`Donnée absente : ${file}`);return response.json()};
-      const [territories,topology,diagnostics,manifest,before,after]=await Promise.all([
+      const [territories,topology,diagnostics,cellCoverageGeometry,worldCoverageGeometry,manifest,before,after]=await Promise.all([
         read('global-frontier-inspection-territories.geojson'),read('global-frontier-inspection-topology.geojson'),
-        read('global-frontier-inspection-diagnostics.geojson'),read('global-frontier-inspection-manifest.json'),
+        read('global-frontier-inspection-diagnostics.geojson'),read('global-frontier-inspection-cell-coverage.geojson'),
+        read('global-frontier-inspection-world-coverage.geojson'),read('global-frontier-inspection-manifest.json'),
         read('global-frontier-city-mask-inventory-before.json'),read('global-frontier-city-mask-inventory.json')]);
-      phase13Territories=territories;phase13Topology=topology;phase13Diagnostics=diagnostics;phase13Manifest=manifest;
+      phase13Territories=territories;phase13Topology=topology;
+      phase13Diagnostics={type:'FeatureCollection',features:[...(diagnostics.features||[]),...(cellCoverageGeometry.features||[]),...(worldCoverageGeometry.features||[])]};
+      phase13Manifest=manifest;
       phase13InventoryBefore=new Map((before.cities||[]).map(item=>[Number(item.id),item]));
       phase13InventoryAfter=new Map((after.cities||[]).map(item=>[Number(item.id),item]));
       populatePhaseDiagnostics();

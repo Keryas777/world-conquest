@@ -68,18 +68,30 @@ async function main() {
     const after = JSON.parse(fs.readFileSync(path.join(root, 'global-frontier-city-mask-inventory.json'), 'utf8'));
     const cellCoverage = JSON.parse(fs.readFileSync(path.join(root, 'global-frontier-inspection-cell-coverage.geojson'), 'utf8'));
     const worldCoverage = JSON.parse(fs.readFileSync(path.join(root, 'global-frontier-inspection-world-coverage.geojson'), 'utf8'));
+    const diagnostics = JSON.parse(fs.readFileSync(path.join(root, 'global-frontier-inspection-diagnostics.geojson'), 'utf8'));
     assert.equal(graph.cells.length, 9895, 'Published graph should contain all 9,895 cities');
     assert.equal(manifest.experimentalCellGraph.actualCells, 9895, 'C# regeneration should account for all 9,895 cities');
     assert.equal(manifest.territoryReconstruction.reconstructedTerritories, 243, 'C# method B should reconstruct all territories');
     assert.equal(manifest.experimentalCellGraph.actualTerritories, 243, 'Experimental graph should preserve all territories');
-    assert.equal(inputManifest.calculationVersion, 'method-b-phase13-v2', 'Viewer data must use the current Method B reuse and coverage pipeline');
+    assert.equal(inputManifest.calculationVersion, 'method-b-phase13-v3', 'Viewer data must use the resumable single-pass coverage export pipeline');
     assert.equal(cellCoverage.metadata.status, 'stage-complete', 'Per-territory coverage results must be persisted as a completed checkpoint');
     assert.equal(cellCoverage.metadata.stage, 'per-territory-cell-coverage-complete');
     assert.equal(cellCoverage.metadata.variant, manifest.variant, 'Coverage checkpoint must match the qualification variant');
     assert.equal(cellCoverage.metadata.sourceGraphSha256, manifest.sourceGraphSha256, 'Coverage checkpoint must match the source graph');
     assert.equal(cellCoverage.metadata.territoryMetrics.length, 243, 'Coverage checkpoint must retain metrics for all territories');
-    assert.equal(worldCoverage.metadata.status, 'stage-complete', 'World coverage geometry must be persisted before final diagnostics');
+    assert.equal(cellCoverage.features.length, cellCoverage.metadata.differenceGeometryCount,
+      'Per-territory difference geometries must be persisted exactly once in their dedicated GeoJSON');
+    assert.ok(cellCoverage.features.every(feature => feature.geometry && ['Polygon', 'MultiPolygon'].includes(feature.geometry.type)),
+      'Per-territory coverage features must contain C#-exported polygon geometry');
+    assert.equal(worldCoverage.metadata.status, 'stage-complete', 'World coverage geometry must be persisted before diagnostics');
+    assert.equal(worldCoverage.features.length, worldCoverage.metadata.differenceGeometryCount,
+      'World difference geometries must match their persisted count');
+    assert.ok(!(cellCoverage.features.length && (diagnostics.features || []).some(feature =>
+      ['cell-coverage-gained', 'cell-coverage-lost'].includes(feature.properties?.layer))),
+      'Coverage polygons must not be duplicated in the general diagnostic GeoJSON');
     assert.equal(worldCoverage.metadata.variant, manifest.variant, 'World coverage result must match the qualification variant');
+    assert.equal(worldCoverage.metadata.calculationVersion, inputManifest.calculationVersion,
+      'World coverage must identify the same calculation version as the input manifest');
     assert.equal(worldCoverage.metadata.sourceGraphSha256, manifest.sourceGraphSha256, 'World coverage must match the source graph');
     assert.equal(worldCoverage.metadata.method, manifest.territoryCellCoverage.globalDifferenceMethod,
       'Inspection manifest and persisted global coverage result must identify the same method');

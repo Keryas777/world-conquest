@@ -124,6 +124,42 @@ jobs:
           github-token: ${{ github.token }}
           repository: ${{ github.repository }}
           run-id: ${{ steps.prior_preview.outputs.run_id }}
+      - name: Find prior resumable Phase 1.3 artifact
+        if: github.event_name == 'pull_request' && steps.scope.outputs.phase13_qualification_only == 'true'
+        id: prior_partial
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        shell: bash
+        run: |
+          artifact_info="$(gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts?per_page=100&name=global-frontier-phase13-partial" | jq -r --arg branch "$PR_HEAD_REF" '.artifacts | map(select(.expired == false and .workflow_run.head_branch == $branch)) | sort_by(.created_at) | last | if . == null then "" else "\(.id) \(.workflow_run.id)" end')"
+          if [[ -z "$artifact_info" ]]; then
+            echo "run_id=" >> "$GITHUB_OUTPUT"
+            echo "No prior partial Phase 1.3 artifact is available."
+            exit 0
+          fi
+          read -r artifact_id run_id <<< "$artifact_info"
+          echo "run_id=${run_id}" >> "$GITHUB_OUTPUT"
+          echo "Found Phase 1.3 partial artifact ${artifact_id} from run ${run_id}."
+      - name: Download prior Phase 1.3 partial data
+        if: github.event_name == 'pull_request' && steps.prior_partial.outputs.run_id != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: global-frontier-phase13-partial
+          path: /tmp/wc-phase13-prior-partial
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ steps.prior_partial.outputs.run_id }}
+      - name: Restore Phase 1.3 coverage export checkpoint
+        if: github.event_name == 'pull_request' && steps.prior_partial.outputs.run_id != ''
+        shell: bash
+        run: |
+          mkdir -p data/generated/city-selection
+          for name in global-frontier-inspection-cell-coverage.progress.ndjson global-frontier-inspection-cell-coverage.progress.json; do
+            if [[ -f "/tmp/wc-phase13-prior-partial/${name}" ]]; then
+              cp "/tmp/wc-phase13-prior-partial/${name}" data/generated/city-selection/
+            fi
+          done
       - name: Validate global viewer JavaScript
         if: steps.scope.outputs.global_only == 'true'
         run: |

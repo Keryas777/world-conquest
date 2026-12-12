@@ -12,6 +12,8 @@ const assetNames = [
   'global-frontier-inspection-territories.geojson',
   'global-frontier-inspection-topology.geojson',
   'global-frontier-inspection-diagnostics.geojson',
+  'global-frontier-inspection-cell-coverage.geojson',
+  'global-frontier-inspection-world-coverage.geojson',
   'global-frontier-experimental-voronoi-graph.json',
   'global-frontier-city-mask-inventory-before.json',
   'global-frontier-city-mask-inventory.json'
