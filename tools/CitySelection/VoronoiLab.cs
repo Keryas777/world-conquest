@@ -1151,7 +1151,8 @@ static class VoronoiLab
         const double areaReportFloorKm2 = 1e-9;
         var focusedCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            "SL", "SO", "KR", "RU", "XC", "CM"
+            "SL", "SO", "KR", "RU", "XC", "CM", "CN", "CY", "DZ", "GB", "SH", "IO",
+            "RS", "XK", "NO", "SJ", "AE", "IR", "SB", "SG", "SR"
         };
         var sources = new[]
         {
@@ -1385,8 +1386,11 @@ static class VoronoiLab
             $"Territory provenance: 243-mask variants and existing island patches ready, " +
             $"{sourceRead.Elapsed.TotalSeconds:F1}s after source-read start.");
 
-        object MaskSummary(string variant, IReadOnlyDictionary<string, Geometry> masks)
+        object? publishedCellComponentAudit = null;
+
+        object MaskSummary(string variant, IReadOnlyDictionary<string, Geometry> masks, bool persistPairProgress = false)
         {
+            var summaryStarted = Stopwatch.StartNew();
             var territoryMetrics = new List<object>();
             var uncoveredSeeds = new List<object>();
             var missingCodes = wanted.Where(code => !masks.ContainsKey(code) || masks[code].IsEmpty).OrderBy(code => code).ToArray();
@@ -1449,8 +1453,31 @@ static class VoronoiLab
             var exactAdjacencies = new List<string>();
             var toleranceOnlyAdjacencies = new List<string>();
             var codes = masks.Keys.OrderBy(code => code, StringComparer.Ordinal).ToArray();
+            var pairTopology = Stopwatch.StartNew();
+            Console.WriteLine($"Territory provenance: {variant} pair topology audit started for {codes.Length} masks.");
             for (var i = 0; i < codes.Length; i++)
             {
+                if (i > 0 && i % 20 == 0)
+                {
+                    Console.WriteLine($"Territory provenance: {variant} pair topology {i}/{codes.Length}; " +
+                        $"{pairTopology.Elapsed.TotalSeconds:F1}s.");
+                    if (persistPairProgress)
+                    {
+                        var checkpoint = new
+                        {
+                            schemaVersion = 1, status = "checkpoint", variant,
+                            experimentalOnly = true, publishedGraphModified = false,
+                            stage = "source-mask-pair-topology",
+                            publishedCellComponentAudit,
+                            completedOuterTerritoryPairs = i, totalTerritories = codes.Length,
+                            elapsedMilliseconds = summaryStarted.ElapsedMilliseconds,
+                            pairTopologyMilliseconds = pairTopology.ElapsedMilliseconds,
+                            processWorkingSetBytes = Process.GetCurrentProcess().WorkingSet64
+                        };
+                        File.WriteAllText(Path.Combine(outDir, "global-frontier-territory-source-provenance.json"),
+                            JsonSerializer.Serialize(checkpoint, new JsonSerializerOptions { WriteIndented = true }));
+                    }
+                }
                 var a = masks[codes[i]];
                 if (a.IsEmpty) continue;
                 for (var j = i + 1; j < codes.Length; j++)
@@ -1497,6 +1524,10 @@ static class VoronoiLab
                 }
             }
 
+            var pairTopologyMilliseconds = pairTopology.ElapsedMilliseconds;
+            Console.WriteLine($"Territory provenance: {variant} pair topology completed in " +
+                $"{pairTopologyMilliseconds / 1000.0:F1}s; {overlaps.Count} overlaps, " +
+                $"{exactAdjacencies.Count} exact adjacencies.");
             overlaps.Sort((left, right) =>
             {
                 var leftArea = (double)left.GetType().GetProperty("areaKm2")!.GetValue(left)!;
@@ -1574,25 +1605,287 @@ static class VoronoiLab
                 uncoveredCitySeedCount = uncoveredSeeds.Count,
                 uncoveredCitySeeds = uncoveredSeeds,
                 territoryMetrics,
-                changesVsCurrentMergeAll = changesVsCurrent
+                changesVsCurrentMergeAll = changesVsCurrent,
+                pairTopologyMilliseconds,
+                elapsedMilliseconds = summaryStarted.ElapsedMilliseconds
             };
         }
 
-        var variantsStarted = Stopwatch.StartNew();
-        var variants = new[]
+        var cellComponentAuditWatch = Stopwatch.StartNew();
+        var cellComponentIssues = new List<object>();
+        var invalidCellGeometries = new List<object>();
+        var preparedCandidateMasks = canonicalCandidateMasks.ToDictionary(
+            item => item.Key,
+            item => NetTopologySuite.Geometries.Prepared.PreparedGeometryFactory.Prepare(item.Value),
+            StringComparer.OrdinalIgnoreCase);
+        var candidateMaskIndex = new NetTopologySuite.Index.Strtree.STRtree<string>();
+        foreach (var item in canonicalCandidateMasks)
+            candidateMaskIndex.Insert(item.Value.EnvelopeInternal, item.Key);
+        candidateMaskIndex.Build();
+        var cellPolygonComponentCount = 0;
+        var cellInteriorRingCount = 0;
+        var offTerritoryComponentCount = 0;
+        var componentsWhollyCoveredByOtherTerritory = 0;
+        var outsideExpectedMaskAreaKm2 = 0.0;
+        Console.WriteLine($"Published-cell component geography audit started for {cells.Length:N0} cells.");
+        File.WriteAllText(Path.Combine(outDir, "global-frontier-territory-source-provenance.json"),
+            JsonSerializer.Serialize(new
+            {
+                schemaVersion = 1, status = "checkpoint", experimentalOnly = true,
+                publishedGraphModified = false, stage = "published-cell-component-audit",
+                completedCells = 0, totalCells = cells.Length,
+                processWorkingSetBytes = Process.GetCurrentProcess().WorkingSet64
+            }, new JsonSerializerOptions { WriteIndented = true }));
+        for (var cellIndex = 0; cellIndex < cells.Length; cellIndex++)
         {
-            MaskSummary("current-merge-all-layers", currentMasks),
-            MaskSummary("historical-first-resolved-layer", firstResolvedMasks),
-            MaskSummary("merge-all-without-POSTAL-fallback", noPostalMasks),
-            MaskSummary("no-POSTAL-plus-Crimea-exclusive-from-RU", canonicalCandidateMasks)
+            if (cellIndex > 0 && cellIndex % 500 == 0)
+            {
+                Console.WriteLine($"Published-cell component audit {cellIndex}/{cells.Length}; " +
+                    $"{cellComponentAuditWatch.Elapsed.TotalSeconds:F1}s, " +
+                    $"{offTerritoryComponentCount} off-mask components.");
+                var checkpoint = new
+                {
+                    schemaVersion = 1, status = "checkpoint", experimentalOnly = true,
+                    publishedGraphModified = false, stage = "published-cell-component-audit",
+                    completedCells = cellIndex, totalCells = cells.Length,
+                    cellPolygonComponentCount, cellInteriorRingCount,
+                    invalidCellGeometryCount = invalidCellGeometries.Count,
+                    offTerritoryComponentCount, componentsWhollyCoveredByOtherTerritory,
+                    outsideExpectedMaskAreaKm2,
+                    largestOffTerritoryComponents = cellComponentIssues.OrderByDescending(item =>
+                        (double?)item.GetType().GetProperty("outsideExpectedMaskAreaKm2")?.GetValue(item) ?? 0)
+                        .Take(50).ToArray(),
+                    processWorkingSetBytes = Process.GetCurrentProcess().WorkingSet64
+                };
+                File.WriteAllText(Path.Combine(outDir, "global-frontier-territory-source-provenance.json"),
+                    JsonSerializer.Serialize(checkpoint, new JsonSerializerOptions { WriteIndented = true }));
+            }
+
+            var cell = cells[cellIndex];
+            var cellId = cell.GetProperty("id").GetInt64();
+            var territoryCode = territoryByCityId.GetValueOrDefault(cellId, "");
+            var ownerCode = cell.TryGetProperty("ownerCode", out var ownerValue) ? ownerValue.GetString() : null;
+            var parsedGeometry = ParseGeoJsonGeometry(cell.GetProperty("geometry"));
+            if (parsedGeometry is null || parsedGeometry.IsEmpty)
+            {
+                invalidCellGeometries.Add(new
+                {
+                    id = cellId, name = cell.GetProperty("name").GetString(),
+                    territoryCode, ownerCode, empty = parsedGeometry?.IsEmpty ?? true,
+                    valid = parsedGeometry?.IsValid ?? false,
+                    reason = parsedGeometry is null ? "unsupported-or-unparseable-geometry" : "empty-geometry",
+                    componentCount = 0, interiorRingCount = 0
+                });
+                continue;
+            }
+
+            var components = new List<Polygon>();
+            CollectPolygonParts(parsedGeometry, components);
+            cellPolygonComponentCount += components.Count;
+            cellInteriorRingCount += components.Sum(component => component.NumInteriorRings);
+            if (!parsedGeometry.IsValid || !preparedCandidateMasks.ContainsKey(territoryCode))
+            {
+                invalidCellGeometries.Add(new
+                {
+                    id = cellId, name = cell.GetProperty("name").GetString(),
+                    territoryCode, ownerCode, empty = false, valid = parsedGeometry.IsValid,
+                    reason = !preparedCandidateMasks.ContainsKey(territoryCode)
+                        ? "missing-candidate-territory-mask" : "invalid-geometry",
+                    componentCount = components.Count,
+                    interiorRingCount = components.Sum(component => component.NumInteriorRings)
+                });
+                continue;
+            }
+            for (var componentIndex = 0; componentIndex < components.Count; componentIndex++)
+            {
+                var component = components[componentIndex];
+                var expectedMask = canonicalCandidateMasks[territoryCode];
+                if (preparedCandidateMasks[territoryCode].Covers(component)) continue;
+
+                offTerritoryComponentCount++;
+                var componentAreaKm2 = GeometryAreaKm2(component);
+                double? outsideAreaKm2 = null;
+                string? differenceError = null;
+                try
+                {
+                    outsideAreaKm2 = GeometryAreaKm2(Difference(component, expectedMask));
+                    outsideExpectedMaskAreaKm2 += outsideAreaKm2.Value;
+                }
+                catch (Exception error) { differenceError = error.Message; }
+
+                var componentPoint = component.PointOnSurface();
+                var pointCandidates = candidateMaskIndex.Query(componentPoint.EnvelopeInternal)
+                    .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                var pointCoveringTerritories = pointCandidates
+                    .Where(code => !string.Equals(code, territoryCode, StringComparison.OrdinalIgnoreCase) &&
+                        preparedCandidateMasks[code].Covers(componentPoint))
+                    .OrderBy(code => code, StringComparer.Ordinal).ToArray();
+                var wholeComponentCoveringTerritories = pointCandidates
+                    .Where(code => !string.Equals(code, territoryCode, StringComparison.OrdinalIgnoreCase) &&
+                        preparedCandidateMasks[code].Covers(component))
+                    .OrderBy(code => code, StringComparer.Ordinal).ToArray();
+                if (wholeComponentCoveringTerritories.Length > 0)
+                    componentsWhollyCoveredByOtherTerritory++;
+
+                var bounds = component.EnvelopeInternal;
+                cellComponentIssues.Add(new
+                {
+                    id = cellId,
+                    name = cell.GetProperty("name").GetString(),
+                    territoryCode,
+                    ownerCode,
+                    componentIndex,
+                    componentAreaKm2,
+                    outsideExpectedMaskAreaKm2 = outsideAreaKm2,
+                    outsideExpectedMaskFraction = outsideAreaKm2 is null || componentAreaKm2 <= 0
+                        ? (double?)null : outsideAreaKm2.Value / componentAreaKm2,
+                    candidateTerritoryMasksCoveringPoint = pointCoveringTerritories,
+                    candidateTerritoryMasksCoveringWholeComponent = wholeComponentCoveringTerritories,
+                    bounds = new { minX = bounds.MinX, minY = bounds.MinY, maxX = bounds.MaxX, maxY = bounds.MaxY },
+                    differenceError
+                });
+            }
+        }
+        publishedCellComponentAudit = new
+        {
+            status = "completed",
+            scope = "All serialized cells were parsed; valid Polygon and MultiPolygon components were checked against experimental candidate masks, while invalid or unverifiable cells were listed separately.",
+            publishedGraphModified = false,
+            cellCount = cells.Length,
+            unverifiableOrInvalidCellGeometryCount = invalidCellGeometries.Count,
+            invalidOrEmptyCellGeometries = invalidCellGeometries,
+            cellPolygonComponentCount,
+            cellInteriorRingCount,
+            offTerritoryComponentCount,
+            componentsWhollyCoveredByOtherTerritory,
+            outsideExpectedMaskAreaKm2,
+            offTerritoryComponents = cellComponentIssues.OrderByDescending(item =>
+                (double?)item.GetType().GetProperty("outsideExpectedMaskAreaKm2")?.GetValue(item) ?? 0).ToArray(),
+            elapsedMilliseconds = cellComponentAuditWatch.ElapsedMilliseconds,
+            processWorkingSetBytes = Process.GetCurrentProcess().WorkingSet64
         };
-        Console.WriteLine(
-            $"Territory provenance: four 243-territory audits completed in " +
-            $"{variantsStarted.Elapsed.TotalSeconds:F1}s.");
+        File.WriteAllText(Path.Combine(outDir, "global-frontier-territory-source-provenance.json"),
+            JsonSerializer.Serialize(new
+            {
+                schemaVersion = 1, status = "checkpoint", experimentalOnly = true,
+                publishedGraphModified = false, stage = "published-cell-component-audit-complete",
+                publishedCellComponentAudit
+            }, new JsonSerializerOptions { WriteIndented = true }));
+        Console.WriteLine($"Published-cell component geography audit completed in " +
+            $"{cellComponentAuditWatch.Elapsed.TotalSeconds:F1}s; {cellPolygonComponentCount:N0} components, " +
+            $"{offTerritoryComponentCount:N0} outside their candidate territory mask, " +
+            $"{invalidCellGeometries.Count:N0} invalid/empty cells.");
+
+        var variantsStarted = Stopwatch.StartNew();
+        object variants;
+        object? candidateVariantSummary;
+        var runFullVariantAudit = string.Equals(
+            Environment.GetEnvironmentVariable("WORLD_CONQUEST_RUN_FULL_TERRITORY_VARIANTS"),
+            "1", StringComparison.Ordinal);
+        if (runFullVariantAudit)
+        {
+            var fullVariants = new[]
+            {
+                MaskSummary("current-merge-all-layers", currentMasks),
+                MaskSummary("historical-first-resolved-layer", firstResolvedMasks),
+                MaskSummary("merge-all-without-POSTAL-fallback", noPostalMasks),
+                MaskSummary("no-POSTAL-plus-Crimea-exclusive-from-RU", canonicalCandidateMasks, persistPairProgress: true)
+            };
+            variants = fullVariants;
+            candidateVariantSummary = fullVariants[3];
+            Console.WriteLine("Territory provenance: full four-variant comparison completed in " +
+                variantsStarted.Elapsed.TotalSeconds.ToString("F1", CultureInfo.InvariantCulture) + "s.");
+        }
+        else
+        {
+            candidateVariantSummary = null!;
+            variants = new
+            {
+                recomputed = false,
+                reason = "The four mask-variant comparisons are reused from the immediately preceding successful provenance run; candidate topology is independently recomputed by the B network audit below.",
+                referenceRunId = 48898351987L,
+                referenceArtifactId = 16584585812L,
+                referenceFile = "global-frontier-territory-source-provenance.json",
+                candidateVariantRecomputed = false
+            };
+            Console.WriteLine("Territory provenance: reusing the completed four-variant comparison; candidate B recomputes its source topology.");
+        }
+
+        var ownerCodesByTerritory = cells
+            .GroupBy(cell => cell.GetProperty("territoryCode").GetString() ?? "", StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key,
+                group => group.Select(cell => cell.GetProperty("ownerCode").GetString() ?? "")
+                    .Where(code => !string.IsNullOrWhiteSpace(code))
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .OrderBy(code => code, StringComparer.Ordinal)
+                    .ToArray(),
+                StringComparer.OrdinalIgnoreCase);
+        var focusedCandidateNetworkAudits = new List<object>();
+        var focusedNetworkCases = new[]
+        {
+            (name: "sierra-leone-somalia", codes: new[] { "SL", "SO" }),
+            (name: "korea-russia-crimea", codes: new[] { "KR", "RU", "XC" }),
+            (name: "cameroon-douala", codes: new[] { "CM", "NG", "GQ", "TD", "CF", "CG", "GA" })
+        };
+        bool CandidateNetworkAuditPassed(object audit)
+        {
+            object? Read(string name) => audit.GetType().GetProperty(name)?.GetValue(audit);
+            bool EmptyArray(string name) => Read(name) is Array values && values.Length == 0;
+            bool Zero(string name) => Read(name) is not null &&
+                Convert.ToInt32(Read(name), CultureInfo.InvariantCulture) == 0;
+            return string.Equals(Read("status") as string, "completed", StringComparison.Ordinal) &&
+                Read("nodedGeometryValid") is true &&
+                EmptyArray("missingTerritories") && EmptyArray("invalidTerritories") &&
+                Zero("invalidFaceCount") && Zero("dangleCount") && Zero("cutEdgeCount") &&
+                Zero("invalidRingCount") && Zero("unassignedFaceCount");
+        }
+
+        foreach (var testCase in focusedNetworkCases)
+        {
+            var codes = testCase.codes.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var focusedMasks = canonicalCandidateMasks
+                .Where(item => codes.Contains(item.Key))
+                .ToDictionary(item => item.Key, item => item.Value, StringComparer.OrdinalIgnoreCase);
+            var focusedCities = cities.Where(city =>
+                territoryByCityId.TryGetValue(city.Id, out var territoryCode) && codes.Contains(territoryCode)).ToArray();
+            var focusedOwnerCodes = ownerCodesByTerritory
+                .Where(item => codes.Contains(item.Key))
+                .ToDictionary(item => item.Key, item => item.Value, StringComparer.OrdinalIgnoreCase);
+            Console.WriteLine($"Candidate B focused case {testCase.name}: {focusedMasks.Count} masks, {focusedCities.Length} cells.");
+            var focusedAudit = await ReconstructCandidateTerritoryNetworkAsync(
+                outDir, focusedMasks, focusedCities, territoryByCityId, focusedOwnerCodes,
+                candidateVariant: null, publishedCellComponentAudit: publishedCellComponentAudit,
+                auditLabel: testCase.name, completedFocusedAudits: focusedCandidateNetworkAudits);
+            focusedCandidateNetworkAudits.Add(focusedAudit);
+            if (!CandidateNetworkAuditPassed(focusedAudit))
+            {
+                Console.WriteLine($"Candidate B focused case {testCase.name} failed its topology gate; skipping global candidate reconstruction.");
+                break;
+            }
+        }
+
+        object candidateNetworkReconstruction;
+        if (focusedCandidateNetworkAudits.Count == focusedNetworkCases.Length &&
+            focusedCandidateNetworkAudits.All(CandidateNetworkAuditPassed))
+        {
+            candidateNetworkReconstruction = await ReconstructCandidateTerritoryNetworkAsync(
+                outDir, canonicalCandidateMasks, cities, territoryByCityId, ownerCodesByTerritory,
+                candidateVariantSummary, publishedCellComponentAudit,
+                auditLabel: "world", completedFocusedAudits: focusedCandidateNetworkAudits);
+        }
+        else
+        {
+            candidateNetworkReconstruction = new
+            {
+                status = "skipped",
+                reason = "At least one focused candidate-network case did not pass the topology gate.",
+                publishedGraphModified = false
+            };
+        }
 
         var report = new
         {
-            schemaVersion = 2,
+            schemaVersion = 3,
             generatedAtUtc = DateTime.UtcNow,
             provenanceScope = "Natural Earth master files whose latest path commits at the audit date were 2022 commits; hashes are recorded for the fetched source bytes. Historical inputs were not pinned by the original generator.",
             historicalStaticSourceCommits = new
@@ -1613,9 +1906,12 @@ static class VoronoiLab
             areaMethod = "Spherical cylindrical equal-area ring integral; longitude is unwrapped at the antimeridian.",
             overlapDefinition = "Positive-area intersections only; exact boundary adjacencies require shared boundary length > 1e-6 degrees. Tolerance-only adjacencies use the existing 1e-5-degree boundary buffer predicate.",
             variants,
+            publishedCellComponentAudit,
+            focusedCandidateNetworkReconstructions = focusedCandidateNetworkAudits,
+            canonicalCandidateNetworkReconstruction = candidateNetworkReconstruction,
             matchedFocusedFeatures = targetFeatureAudit,
             sourceReadMilliseconds = sourceRead.ElapsedMilliseconds,
-            variantAuditMilliseconds = variantsStarted.ElapsedMilliseconds,
+            variantAuditMilliseconds = runFullVariantAudit ? variantsStarted.ElapsedMilliseconds : 0,
             elapsedSeconds = total.Elapsed.TotalSeconds,
             processWorkingSetBytes = Process.GetCurrentProcess().WorkingSet64
         };
@@ -1626,6 +1922,612 @@ static class VoronoiLab
         Console.WriteLine(
             $"Territory provenance audit saved: {outputPath}; {targetFeatureAudit.Count} focused feature records, " +
             $"{total.Elapsed.TotalSeconds:F1}s, working set={Process.GetCurrentProcess().WorkingSet64:N0} bytes.");
+    }
+
+    static async Task<object> ReconstructCandidateTerritoryNetworkAsync(
+        string outDir,
+        IReadOnlyDictionary<string, Geometry> masks,
+        IReadOnlyList<City> cities,
+        IReadOnlyDictionary<long, string> territoryByCityId,
+        IReadOnlyDictionary<string, string[]> ownerCodesByTerritory,
+        object? candidateVariant,
+        object? publishedCellComponentAudit,
+        string auditLabel,
+        List<object> completedFocusedAudits)
+    {
+        var total = Stopwatch.StartNew();
+        var outputPath = Path.Combine(outDir, "global-frontier-territory-source-provenance.json");
+        var stage = "candidate-mask-validation";
+        Directory.CreateDirectory(outDir);
+
+        async Task SaveCheckpoint(string checkpointStage, object details)
+        {
+            var snapshot = new
+            {
+                schemaVersion = 1,
+                status = checkpointStage == "completed" ? "completed" : checkpointStage == "failed" ? "failed" : "checkpoint",
+                variant = "no-POSTAL-plus-Crimea-exclusive-from-RU",
+                auditLabel,
+                experimentalOnly = true,
+                publishedGraphModified = false,
+                publishedCellComponentAudit,
+                completedFocusedNetworkAudits = completedFocusedAudits,
+                stage = checkpointStage,
+                elapsedMilliseconds = total.ElapsedMilliseconds,
+                processWorkingSetBytes = Process.GetCurrentProcess().WorkingSet64,
+                details
+            };
+            await File.WriteAllTextAsync(outputPath,
+                JsonSerializer.Serialize(snapshot, new JsonSerializerOptions { WriteIndented = true }));
+            Console.WriteLine($"Candidate B checkpoint: {checkpointStage}, elapsed={total.Elapsed.TotalSeconds:F1}s.");
+        }
+
+        Geometry CandidateUnion(IEnumerable<Geometry> geometries)
+        {
+            var parts = geometries.Where(geometry => !geometry.IsEmpty).ToArray();
+            if (parts.Length == 0) return GeometryFactory.CreatePolygon();
+            Geometry merged;
+            try { merged = UnaryUnionOp.Union(parts); }
+            catch { merged = UnaryUnionOp.Union(parts.Select(geometry => geometry.Buffer(0)).ToArray()); }
+            return merged.IsValid ? merged : merged.Buffer(0);
+        }
+
+        Geometry CandidateDifference(Geometry left, Geometry right)
+        {
+            try
+            {
+                var result = left.Difference(right);
+                return result.IsValid ? result : result.Buffer(0);
+            }
+            catch
+            {
+                var result = left.Buffer(0).Difference(right.Buffer(0));
+                return result.IsValid ? result : result.Buffer(0);
+            }
+        }
+
+        static IEnumerable<LineString> Lines(Geometry geometry)
+        {
+            if (geometry is LineString line)
+            {
+                yield return line;
+                yield break;
+            }
+            if (geometry is not GeometryCollection collection) yield break;
+            for (var i = 0; i < collection.NumGeometries; i++)
+                foreach (var nested in Lines(collection.GetGeometryN(i)))
+                    yield return nested;
+        }
+
+        static string CoordinateKey(Coordinate coordinate) =>
+            BitConverter.DoubleToInt64Bits(coordinate.X).ToString("X16", CultureInfo.InvariantCulture) + "," +
+            BitConverter.DoubleToInt64Bits(coordinate.Y).ToString("X16", CultureInfo.InvariantCulture);
+
+        static (int Count, int Distinct, int DuplicateOccurrences, int DuplicateGroups) SegmentStats(Geometry geometry)
+        {
+            var occurrences = new Dictionary<string, int>(StringComparer.Ordinal);
+            var count = 0;
+            foreach (var line in Lines(geometry))
+            {
+                var coordinates = line.Coordinates;
+                for (var i = 1; i < coordinates.Length; i++)
+                {
+                    var first = CoordinateKey(coordinates[i - 1]);
+                    var second = CoordinateKey(coordinates[i]);
+                    var key = string.CompareOrdinal(first, second) <= 0 ? first + "|" + second : second + "|" + first;
+                    occurrences.TryGetValue(key, out var seen);
+                    occurrences[key] = seen + 1;
+                    count++;
+                }
+            }
+            return (count, occurrences.Count,
+                occurrences.Sum(item => Math.Max(0, item.Value - 1)),
+                occurrences.Count(item => item.Value > 1));
+        }
+
+        static int PolygonParts(Geometry geometry)
+        {
+            if (geometry.IsEmpty) return 0;
+            if (geometry is Polygon) return 1;
+            if (geometry is not GeometryCollection collection) return 0;
+            var count = 0;
+            for (var i = 0; i < collection.NumGeometries; i++) count += PolygonParts(collection.GetGeometryN(i));
+            return count;
+        }
+
+        static int InteriorRings(Geometry geometry)
+        {
+            if (geometry.IsEmpty) return 0;
+            if (geometry is Polygon polygon) return polygon.NumInteriorRings;
+            if (geometry is not GeometryCollection collection) return 0;
+            var count = 0;
+            for (var i = 0; i < collection.NumGeometries; i++) count += InteriorRings(collection.GetGeometryN(i));
+            return count;
+        }
+
+        static double LengthKm(Geometry geometry)
+        {
+            const double radiusKm = 6371.0088;
+            double Distance(Coordinate a, Coordinate b)
+            {
+                var lat1 = a.Y * Math.PI / 180.0;
+                var lat2 = b.Y * Math.PI / 180.0;
+                var dLat = lat2 - lat1;
+                var dLon = (b.X - a.X) * Math.PI / 180.0;
+                var h = Math.Pow(Math.Sin(dLat / 2), 2) +
+                    Math.Cos(lat1) * Math.Cos(lat2) * Math.Pow(Math.Sin(dLon / 2), 2);
+                return 2 * radiusKm * Math.Asin(Math.Min(1, Math.Sqrt(h)));
+            }
+            return Lines(geometry).Sum(line =>
+            {
+                var coordinates = line.Coordinates;
+                var length = 0.0;
+                for (var i = 1; i < coordinates.Length; i++) length += Distance(coordinates[i - 1], coordinates[i]);
+                return length;
+            });
+        }
+
+        List<object> ExactAdjacencies(IReadOnlyDictionary<string, Geometry> geometries)
+        {
+            var values = geometries.OrderBy(item => item.Key, StringComparer.Ordinal).ToArray();
+            var pairs = new List<object>();
+            for (var i = 0; i < values.Length; i++)
+            for (var j = i + 1; j < values.Length; j++)
+            {
+                if (!values[i].Value.EnvelopeInternal.Intersects(values[j].Value.EnvelopeInternal)) continue;
+                try
+                {
+                    var shared = values[i].Value.Boundary.Intersection(values[j].Value.Boundary);
+                    if (Lines(shared).Sum(line => line.Length) > 1e-6)
+                        pairs.Add(new { a = values[i].Key, b = values[j].Key });
+                }
+                catch { }
+            }
+            return pairs;
+        }
+
+        List<string> ToleranceOnlyAdjacencyKeys(
+            IReadOnlyDictionary<string, Geometry> geometries,
+            IEnumerable<string> exactAdjacencies)
+        {
+            var exact = exactAdjacencies.ToHashSet(StringComparer.Ordinal);
+            var values = geometries.OrderBy(item => item.Key, StringComparer.Ordinal).ToArray();
+            var pairs = new List<string>();
+            for (var i = 0; i < values.Length; i++)
+            for (var j = i + 1; j < values.Length; j++)
+            {
+                if (exact.Contains(values[i].Key + "-" + values[j].Key) ||
+                    !values[i].Value.EnvelopeInternal.Intersects(values[j].Value.EnvelopeInternal))
+                    continue;
+                if (ShareBoundarySegment(values[i].Value, values[j].Value))
+                    pairs.Add(values[i].Key + "-" + values[j].Key);
+            }
+            return pairs;
+        }
+
+        List<object> PositiveAreaOverlaps(IReadOnlyDictionary<string, Geometry> geometries)
+        {
+            var values = geometries.OrderBy(item => item.Key, StringComparer.Ordinal).ToArray();
+            var pairs = new List<object>();
+            for (var i = 0; i < values.Length; i++)
+            for (var j = i + 1; j < values.Length; j++)
+            {
+                if (!values[i].Value.EnvelopeInternal.Intersects(values[j].Value.EnvelopeInternal)) continue;
+                try
+                {
+                    var overlap = values[i].Value.Intersection(values[j].Value);
+                    if (overlap.IsEmpty || overlap.Area <= 0) continue;
+                    var bounds = overlap.EnvelopeInternal;
+                    pairs.Add(new
+                    {
+                        a = values[i].Key, b = values[j].Key,
+                        areaKm2 = GeometryAreaKm2(overlap),
+                        bounds = new { minX = bounds.MinX, minY = bounds.MinY, maxX = bounds.MaxX, maxY = bounds.MaxY }
+                    });
+                }
+                catch (Exception error)
+                {
+                    pairs.Add(new { a = values[i].Key, b = values[j].Key, areaKm2 = (double?)null, error = error.Message });
+                }
+            }
+            return pairs;
+        }
+
+        try
+        {
+            if (masks.Count == 0 || masks.Any(item => item.Value.IsEmpty || !item.Value.IsValid))
+                throw new InvalidOperationException("Candidate masks must contain nonempty, valid territories.");
+            var owners = masks.Keys.ToDictionary(code => code,
+                code => ownerCodesByTerritory.TryGetValue(code, out var value) ? value : new[] { code },
+                StringComparer.Ordinal);
+            var sourceUnion = CandidateUnion(masks.Values);
+            var sourceTopology = Stopwatch.StartNew();
+            Console.WriteLine($"Candidate B {auditLabel}: source adjacency and overlap audit started for {masks.Count} masks.");
+            List<string> ExactAdjacencyKeys(IReadOnlyDictionary<string, Geometry> geometries) =>
+                ExactAdjacencies(geometries).Select(item =>
+                {
+                    var type = item.GetType();
+                    return (string)type.GetProperty("a")!.GetValue(item)! + "-" +
+                        (string)type.GetProperty("b")!.GetValue(item)!;
+                }).ToList();
+            var sourceAdjacencies = candidateVariant is null
+                ? ExactAdjacencyKeys(masks)
+                : (IEnumerable<string>)candidateVariant.GetType()
+                    .GetProperty("exactAdjacencies")!.GetValue(candidateVariant)!;
+            var sourceOverlaps = candidateVariant is null
+                ? PositiveAreaOverlaps(masks)
+                : (IEnumerable<object>)candidateVariant.GetType()
+                    .GetProperty("overlaps")!.GetValue(candidateVariant)!;
+            var sourceToleranceOnlyAdjacencies = candidateVariant is null
+                ? ToleranceOnlyAdjacencyKeys(masks, sourceAdjacencies)
+                : (IEnumerable<string>)candidateVariant.GetType()
+                    .GetProperty("toleranceOnlyAdjacencies")!.GetValue(candidateVariant)!;
+            var sourceOverlapCount = sourceOverlaps.Count();
+            var sourceTopologyMilliseconds = sourceTopology.ElapsedMilliseconds;
+            Console.WriteLine($"Candidate B {auditLabel}: source topology completed in " +
+                $"{sourceTopologyMilliseconds / 1000.0:F1}s.");
+            var uncoveredSeeds = new List<object>();
+            foreach (var city in cities)
+            {
+                if (!territoryByCityId.TryGetValue(city.Id, out var code) || !masks.TryGetValue(code, out var mask))
+                {
+                    uncoveredSeeds.Add(new { id = city.Id, name = city.Name, territoryCode = (string?)null,
+                        city.Lat, city.Lon, distanceDegrees = (double?)null });
+                    continue;
+                }
+                var seed = GeometryFactory.CreatePoint(new Coordinate(city.Lon, city.Lat));
+                if (!mask.Covers(seed))
+                    uncoveredSeeds.Add(new { id = city.Id, name = city.Name, territoryCode = code,
+                        city.Lat, city.Lon, distanceDegrees = (double?)mask.Distance(seed) });
+            }
+            var ownerConflicts = owners.Where(item => item.Value.Length != 1)
+                .Select(item => new { territoryCode = item.Key, ownerCodes = item.Value }).ToArray();
+            await SaveCheckpoint("candidate-masks-ready", new
+            {
+                territoryCount = masks.Count, sourceTopologyMilliseconds, sourceCellCount = cities.Count,
+                uncoveredCitySeedCount = uncoveredSeeds.Count,
+                uncoveredCitySeedsLargestDistance = uncoveredSeeds.OrderByDescending(item =>
+                    (double?)item.GetType().GetProperty("distanceDegrees")!.GetValue(item) ?? double.PositiveInfinity)
+                    .Take(25).ToArray(),
+                sourceMaskComponentCount = masks.Values.Sum(PolygonParts),
+                sourceMaskInteriorRingCount = masks.Values.Sum(InteriorRings),
+                sourceMaskUnionAreaKm2 = GeometryAreaKm2(sourceUnion),
+                sourceMaskUnionComponentCount = PolygonParts(sourceUnion),
+                sourceMaskUnionInteriorRingCount = InteriorRings(sourceUnion),
+                exactSourceAdjacencyCount = sourceAdjacencies.Count(),
+                sourceToleranceOnlyAdjacencyCount = sourceToleranceOnlyAdjacencies.Count(),
+                sourceOverlapPairCount = sourceOverlapCount,
+                sourceOverlaps,
+                territoriesWithMultipleOwnerCodes = ownerConflicts
+            });
+
+            stage = "complete-contour-extraction";
+            var phase = Stopwatch.StartNew();
+            Console.WriteLine($"Candidate B {auditLabel}: complete contour extraction started.");
+            await SaveCheckpoint("complete-contour-extraction-started", new
+            {
+                territoryCount = masks.Count, sourceCellCount = cities.Count,
+                sourceMaskComponentCount = masks.Values.Sum(PolygonParts)
+            });
+            var contours = GeometryFactory.CreateGeometryCollection(masks.OrderBy(item => item.Key, StringComparer.Ordinal)
+                .SelectMany(item => Lines(item.Value.Boundary)).Cast<Geometry>().ToArray());
+            var contourExtractionMilliseconds = phase.ElapsedMilliseconds;
+            var inputSegmentStats = SegmentStats(contours);
+            await SaveCheckpoint("complete-contours-extracted", new
+            {
+                contourComponentCount = contours.NumGeometries,
+                contourVertexCount = contours.NumPoints,
+                inputSegmentStats, contourExtractionMilliseconds
+            });
+
+            stage = "noding-and-deduplication";
+            phase.Restart();
+            Console.WriteLine($"Candidate B {auditLabel}: NTS noding and dissolution started; " +
+                $"{inputSegmentStats.Count:N0} input segments.");
+            await SaveCheckpoint("noding-and-deduplication-started", new
+            {
+                inputSegmentStats, contourExtractionMilliseconds,
+                processWorkingSetBytes = Process.GetCurrentProcess().WorkingSet64
+            });
+            var noded = UnaryUnionOp.Union(contours);
+            var nodingAndDissolutionMilliseconds = phase.ElapsedMilliseconds;
+            var nodedSegmentStats = SegmentStats(noded);
+            var nodedGeometryValid = noded.IsValid;
+            await SaveCheckpoint("noding-and-deduplication-complete", new
+            {
+                nodedGeometryValid, nodedComponentCount = noded.NumGeometries,
+                nodedVertexCount = noded.NumPoints, inputSegmentStats, nodedSegmentStats,
+                nodingAndDissolutionMilliseconds
+            });
+
+            stage = "polygonization";
+            phase.Restart();
+            Console.WriteLine($"Candidate B {auditLabel}: polygonization started.");
+            await SaveCheckpoint("polygonization-started", new
+            {
+                nodedSegmentStats, nodedGeometryValid,
+                nodingAndDissolutionMilliseconds
+            });
+            var polygonizer = new NetTopologySuite.Operation.Polygonize.Polygonizer();
+            polygonizer.Add(noded);
+            var dangles = polygonizer.GetDangles().Cast<Geometry>().ToArray();
+            var cutEdges = polygonizer.GetCutEdges().Cast<Geometry>().ToArray();
+            var invalidRings = polygonizer.GetInvalidRingLines().Cast<Geometry>().ToArray();
+            var faces = polygonizer.GetPolygons().Cast<Geometry>()
+                .Where(face => !face.IsEmpty && face.Area > 0).ToArray();
+            var faceExtractionMilliseconds = phase.ElapsedMilliseconds;
+            await SaveCheckpoint("polygonization-complete", new
+            {
+                faceCount = faces.Length, invalidFaceCount = faces.Count(face => !face.IsValid),
+                dangleCount = dangles.Length, cutEdgeCount = cutEdges.Length,
+                invalidRingCount = invalidRings.Length, faceExtractionMilliseconds
+            });
+            stage = "face-attribution";
+            phase.Restart();
+            Console.WriteLine($"Candidate B {auditLabel}: face attribution started for {faces.Length:N0} faces.");
+            await SaveCheckpoint("face-attribution-started", new
+            {
+                faceCount = faces.Length, maskCount = masks.Count, faceExtractionMilliseconds
+            });
+            var prepared = masks.ToDictionary(item => item.Key,
+                item => NetTopologySuite.Geometries.Prepared.PreparedGeometryFactory.Prepare(item.Value),
+                StringComparer.Ordinal);
+            var index = new NetTopologySuite.Index.Strtree.STRtree<string>();
+            foreach (var item in masks) index.Insert(item.Value.EnvelopeInternal, item.Key);
+            index.Build();
+            var assigned = masks.Keys.ToDictionary(code => code, _ => new List<Geometry>(), StringComparer.Ordinal);
+            var ambiguousFaces = new List<object>();
+            var multiSourceFaceCount = 0;
+            var multiSourceFaceAreaKm2 = 0.0;
+            var partialCoverageFaceCount = 0;
+            var unassignedFaceCount = 0;
+            var excludedWaterFaceCount = 0;
+
+            for (var faceIndex = 0; faceIndex < faces.Length; faceIndex++)
+            {
+                if (faceIndex > 0 && faceIndex % 250 == 0)
+                    Console.WriteLine($"Candidate B: face attribution {faceIndex}/{faces.Length}; elapsed={phase.ElapsedMilliseconds}ms.");
+                var face = faces[faceIndex];
+                var candidates = index.Query(face.EnvelopeInternal).Distinct(StringComparer.Ordinal).ToArray();
+                var positive = new List<string>();
+                var fullArea = new List<string>();
+                foreach (var code in candidates)
+                {
+                    var mask = masks[code];
+                    try
+                    {
+                        if (prepared[code].Covers(face))
+                        {
+                            positive.Add(code);
+                            fullArea.Add(code);
+                            continue;
+                        }
+                        if (!prepared[code].Intersects(face)) continue;
+                        var overlap = face.Intersection(mask);
+                        if (overlap.IsEmpty || overlap.Area <= 0) continue;
+                        positive.Add(code);
+                    }
+                    catch
+                    {
+                        // The face remains unassigned and is captured in the ownership diagnostic.
+                    }
+                }
+                if (positive.Count > 1)
+                {
+                    multiSourceFaceCount++;
+                    multiSourceFaceAreaKm2 += GeometryAreaKm2(face);
+                }
+                if (positive.Count > fullArea.Count) partialCoverageFaceCount++;
+                if (positive.Count > 0 && positive.Count == fullArea.Count)
+                {
+                    foreach (var code in fullArea) assigned[code].Add(face);
+                    if (positive.Count > 1 && ambiguousFaces.Count < 100)
+                    {
+                        var bounds = face.EnvelopeInternal;
+                        ambiguousFaces.Add(new
+                        {
+                            faceIndex, areaKm2 = GeometryAreaKm2(face),
+                            centroid = new[] { face.Centroid.X, face.Centroid.Y },
+                            territories = positive.OrderBy(code => code, StringComparer.Ordinal).ToArray(),
+                            bounds = new[] { bounds.MinX, bounds.MinY, bounds.MaxX, bounds.MaxY }
+                        });
+                    }
+                    continue;
+                }
+                if (positive.Count > 0)
+                {
+                    unassignedFaceCount++;
+                    if (ambiguousFaces.Count < 100)
+                    {
+                        var bounds = face.EnvelopeInternal;
+                        ambiguousFaces.Add(new
+                        {
+                            faceIndex, areaKm2 = GeometryAreaKm2(face),
+                            centroid = new[] { face.Centroid.X, face.Centroid.Y },
+                            territories = positive.OrderBy(code => code, StringComparer.Ordinal).ToArray(),
+                            bounds = new[] { bounds.MinX, bounds.MinY, bounds.MaxX, bounds.MaxY }
+                        });
+                    }
+                }
+                else excludedWaterFaceCount++;
+            }
+            var attributionMilliseconds = phase.ElapsedMilliseconds;
+            await SaveCheckpoint("face-attribution-complete", new
+            {
+                unassignedFaceCount, excludedWaterFaceCount, multiSourceFaceCount,
+                multiSourceFaceAreaKm2, partialCoverageFaceCount,
+                attributionMilliseconds
+            });
+
+            stage = "territory-surface-reconstruction";
+            phase.Restart();
+            var rebuilt = new Dictionary<string, Geometry>(StringComparer.Ordinal);
+            var perTerritory = new List<object>();
+            var gainedAreaKm2Total = 0.0;
+            var lostAreaKm2Total = 0.0;
+            var territoryIndex = 0;
+            foreach (var code in masks.Keys.OrderBy(code => code, StringComparer.Ordinal))
+            {
+                if (territoryIndex > 0 && territoryIndex % 20 == 0)
+                    Console.WriteLine($"Candidate B {auditLabel}: territory union {territoryIndex}/{masks.Count}; " +
+                        $"{phase.Elapsed.TotalSeconds:F1}s.");
+                territoryIndex++;
+                Geometry result;
+                try
+                {
+                    result = assigned[code].Count == 0
+                        ? GeometryFactory.CreatePolygon()
+                        : UnaryUnionOp.Union(assigned[code].ToArray());
+                }
+                catch
+                {
+                    result = GeometryFactory.CreatePolygon();
+                }
+                rebuilt[code] = result;
+                var sourceMask = masks[code];
+                var equal = result.EqualsTopologically(sourceMask);
+                var gained = equal ? 0 : GeometryAreaKm2(CandidateDifference(result, sourceMask));
+                var lost = equal ? 0 : GeometryAreaKm2(CandidateDifference(sourceMask, result));
+                gainedAreaKm2Total += gained;
+                lostAreaKm2Total += lost;
+                perTerritory.Add(new
+                {
+                    territoryCode = code, ownerCodes = owners[code],
+                    sourceAreaKm2 = GeometryAreaKm2(sourceMask), rebuiltAreaKm2 = GeometryAreaKm2(result),
+                    gainedAreaKm2 = gained, lostAreaKm2 = lost,
+                    netAreaDeltaKm2 = GeometryAreaKm2(result) - GeometryAreaKm2(sourceMask),
+                    sourceComponents = PolygonParts(sourceMask), rebuiltComponents = PolygonParts(result),
+                    sourceInteriorRings = InteriorRings(sourceMask), rebuiltInteriorRings = InteriorRings(result),
+                    valid = !result.IsEmpty && result.IsValid, topologicallyEqual = equal
+                });
+            }
+
+            var validationMilliseconds = phase.ElapsedMilliseconds;
+            await SaveCheckpoint("territory-surface-reconstruction-complete", new
+            {
+                reconstructedTerritoryCount = rebuilt.Count,
+                missingTerritories = rebuilt.Where(item => item.Value.IsEmpty).Select(item => item.Key).ToArray(),
+                invalidTerritories = rebuilt.Where(item => !item.Value.IsEmpty && !item.Value.IsValid)
+                    .Select(item => item.Key).ToArray(),
+                validationMilliseconds
+            });
+            stage = "world-coverage-and-adjacency-validation";
+            phase.Restart();
+            Console.WriteLine($"Candidate B {auditLabel}: world coverage, adjacency and coastline validation started.");
+            await SaveCheckpoint("world-coverage-and-adjacency-validation-started", new
+            {
+                reconstructedTerritoryCount = rebuilt.Count, validationMilliseconds,
+                processWorkingSetBytes = Process.GetCurrentProcess().WorkingSet64
+            });
+            var rebuiltUnion = CandidateUnion(rebuilt.Values);
+            var gainedWorldCoverageKm2 = GeometryAreaKm2(CandidateDifference(rebuiltUnion, sourceUnion));
+            var lostWorldCoverageKm2 = GeometryAreaKm2(CandidateDifference(sourceUnion, rebuiltUnion));
+            var rebuiltAdjacencyObjects = ExactAdjacencies(rebuilt);
+            var rebuiltAdjacencies = rebuiltAdjacencyObjects.Select(item =>
+            {
+                var type = item.GetType();
+                return (string)type.GetProperty("a")!.GetValue(item)! + "-" +
+                    (string)type.GetProperty("b")!.GetValue(item)!;
+            }).ToArray();
+            var sourceAdjacencySet = sourceAdjacencies.ToHashSet(StringComparer.Ordinal);
+            var rebuiltAdjacencySet = rebuiltAdjacencies.ToHashSet(StringComparer.Ordinal);
+            var rebuiltToleranceOnlyAdjacencies = ToleranceOnlyAdjacencyKeys(rebuilt, rebuiltAdjacencies);
+            var sourceToleranceSet = sourceToleranceOnlyAdjacencies.ToHashSet(StringComparer.Ordinal);
+            var rebuiltToleranceSet = rebuiltToleranceOnlyAdjacencies.ToHashSet(StringComparer.Ordinal);
+            var coastlineDifferenceKm = double.PositiveInfinity;
+            try { coastlineDifferenceKm = LengthKm(sourceUnion.Boundary.SymmetricDifference(rebuiltUnion.Boundary)); }
+            catch { }
+
+            var outputOverlaps = PositiveAreaOverlaps(rebuilt);
+            var candidateOutputValidationMilliseconds = phase.ElapsedMilliseconds;
+            var resultSummary = new
+            {
+                schemaVersion = 1, status = "completed",
+                variant = "no-POSTAL-plus-Crimea-exclusive-from-RU",
+                auditLabel,
+                experimentalOnly = true, publishedGraphModified = false,
+                publishedCellComponentAudit,
+                completedFocusedNetworkAudits = completedFocusedAudits,
+                reconstructionMethod = "All source contours -> NTS UnaryUnion noding and dissolution -> Polygonizer -> whole-face mask coverage attribution; no area tolerance is used to assign a partially covered face.",
+                sourceCellCount = cities.Count,
+                sourceMaskTerritoryCount = masks.Count,
+                sourceMaskUncoveredCitySeedCount = uncoveredSeeds.Count,
+                sourceMaskUncoveredCitySeedSamples = uncoveredSeeds.Take(25).ToArray(),
+                sourceMaskComponentCount = masks.Values.Sum(PolygonParts),
+                sourceMaskInteriorRingCount = masks.Values.Sum(InteriorRings),
+                sourceMaskUnionAreaKm2 = GeometryAreaKm2(sourceUnion),
+                sourceMaskUnionComponentCount = PolygonParts(sourceUnion),
+                sourceMaskUnionInteriorRingCount = InteriorRings(sourceUnion),
+                sourceExactAdjacencyCount = sourceAdjacencySet.Count,
+                sourceToleranceOnlyAdjacencyCount = sourceToleranceOnlyAdjacencies.Count(),
+                sourceOverlapPairCount, sourceOverlaps,
+                contourComponentCount = contours.NumGeometries,
+                contourVertexCount = contours.NumPoints,
+                inputSegmentStats, nodedSegmentStats, nodedGeometryValid,
+                nodedComponentCount = noded.NumGeometries, nodedVertexCount = noded.NumPoints,
+                faceCount = faces.Length,
+                invalidFaceCount = faces.Count(face => !face.IsValid),
+                dangleCount = dangles.Length, dangleLengthDegrees = dangles.Sum(item => item.Length),
+                cutEdgeCount = cutEdges.Length, cutEdgeLengthDegrees = cutEdges.Sum(item => item.Length),
+                invalidRingCount = invalidRings.Length, invalidRingLengthDegrees = invalidRings.Sum(item => item.Length),
+                reconstructedTerritoryCount = rebuilt.Count,
+                missingTerritories = rebuilt.Where(item => item.Value.IsEmpty).Select(item => item.Key).ToArray(),
+                invalidTerritories = rebuilt.Where(item => !item.Value.IsEmpty && !item.Value.IsValid).Select(item => item.Key).ToArray(),
+                unassignedFaceCount, excludedWaterFaceCount, multiSourceFaceCount, multiSourceFaceAreaKm2,
+                partialCoverageFaceCount,
+                ambiguousFaceSamples = ambiguousFaces,
+                reconstructedAdjacencyCount = rebuiltAdjacencies.Length,
+                reconstructedToleranceOnlyAdjacencyCount = rebuiltToleranceOnlyAdjacencies.Count,
+                lostAdjacencies = sourceAdjacencies.Except(rebuiltAdjacencySet, StringComparer.Ordinal).ToArray(),
+                addedAdjacencies = rebuiltAdjacencies.Except(sourceAdjacencySet, StringComparer.Ordinal).ToArray(),
+                sourceToleranceOnlyAdjacencies,
+                reconstructedToleranceOnlyAdjacencies,
+                lostToleranceOnlyAdjacencies = sourceToleranceOnlyAdjacencies.Except(rebuiltToleranceSet, StringComparer.Ordinal).ToArray(),
+                addedToleranceOnlyAdjacencies = rebuiltToleranceOnlyAdjacencies.Except(sourceToleranceSet, StringComparer.Ordinal).ToArray(),
+                reconstructedOverlapPairCount = outputOverlaps.Count,
+                reconstructedOverlaps = outputOverlaps,
+                sourceUnionAreaKm2 = GeometryAreaKm2(sourceUnion),
+                reconstructedUnionAreaKm2 = GeometryAreaKm2(rebuiltUnion),
+                gainedWorldCoverageKm2, lostWorldCoverageKm2,
+                sourceUnionComponentCount = PolygonParts(sourceUnion),
+                reconstructedUnionComponentCount = PolygonParts(rebuiltUnion),
+                sourceUnionInteriorRingCount = InteriorRings(sourceUnion),
+                reconstructedUnionInteriorRingCount = InteriorRings(rebuiltUnion),
+                coastlineSymmetricDifferenceKm = coastlineDifferenceKm,
+                totalTerritoryGainedAreaKm2 = gainedAreaKm2Total,
+                totalTerritoryLostAreaKm2 = lostAreaKm2Total,
+                territories = perTerritory,
+                phaseDurationsMilliseconds = new
+                {
+                    sourceTopologyMilliseconds, contourExtractionMilliseconds, nodingAndDissolutionMilliseconds,
+                    faceExtractionMilliseconds, attributionMilliseconds,
+                    outputTerritorySurfaceComparisonMilliseconds = validationMilliseconds,
+                    worldCoverageAdjacencyAndCoastlineValidationMilliseconds = candidateOutputValidationMilliseconds
+                },
+                elapsedMilliseconds = total.ElapsedMilliseconds,
+                processWorkingSetBytes = Process.GetCurrentProcess().WorkingSet64
+            };
+            await SaveCheckpoint("completed", resultSummary);
+            return resultSummary;
+        }
+        catch (Exception error)
+        {
+            var failure = new
+            {
+                schemaVersion = 1, status = "failed",
+                variant = "no-POSTAL-plus-Crimea-exclusive-from-RU",
+                auditLabel,
+                experimentalOnly = true, publishedGraphModified = false,
+                publishedCellComponentAudit,
+                completedFocusedNetworkAudits = completedFocusedAudits, stage,
+                errorType = error.GetType().FullName, error = error.Message,
+                elapsedMilliseconds = total.ElapsedMilliseconds,
+                processWorkingSetBytes = Process.GetCurrentProcess().WorkingSet64
+            };
+            try { await SaveCheckpoint("failed", failure); } catch { }
+            Console.WriteLine($"Candidate B failed at {stage}: {error.GetType().Name}: {error.Message}");
+            return failure;
+        }
     }
 
     static Dictionary<string, Dictionary<string, List<Geometry>>> CreateLayerMap(
