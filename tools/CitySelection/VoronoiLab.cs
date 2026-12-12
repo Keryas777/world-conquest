@@ -1144,7 +1144,7 @@ static class VoronoiLab
         return result;
     }
 
-    public static async Task RunTerritorySourceProvenanceAuditAsync(string outDir, bool exclusiveOverlayOnly = false)
+    public static async Task RunTerritorySourceProvenanceAuditAsync(string outDir, bool exclusiveOverlayOnly = false, bool adjacencyDeltaOnly = false)
     {
         var total = Stopwatch.StartNew();
         const double adjacencyLengthFloorDegrees = 1e-6;
@@ -1659,6 +1659,80 @@ static class VoronoiLab
                 pairTopologyMilliseconds,
                 elapsedMilliseconds = summaryStarted.ElapsedMilliseconds
             };
+        }
+
+        if (adjacencyDeltaOnly)
+        {
+            if (!exclusiveOverlayOnly)
+                throw new InvalidOperationException("Adjacency delta audit requires the experimental exclusivity overlay.");
+
+            var baselineSummary = MaskSummary(
+                "no-POSTAL-plus-Crimea-exclusive-from-RU", canonicalCandidateMasks, persistPairProgress: true);
+            var correctedSummary = MaskSummary(
+                "no-POSTAL-Crimea-plus-separate-territory-exclusivity", exclusiveCandidateMasks, persistPairProgress: true);
+            long[] SeedsOutside(IReadOnlyDictionary<string, Geometry> masks) =>
+                cities.Where(city =>
+                {
+                    var code = territoryByCityId[city.Id];
+                    return !masks.TryGetValue(code, out var mask) ||
+                        !mask.Covers(GeometryFactory.CreatePoint(new Coordinate(city.Lon, city.Lat)));
+                }).Select(city => city.Id).OrderBy(id => id).ToArray();
+            var baselineUncoveredSeeds = SeedsOutside(canonicalCandidateMasks);
+            var correctedUncoveredSeeds = SeedsOutside(exclusiveCandidateMasks);
+
+            object? SummaryValue(object summary, string name) =>
+                summary.GetType().GetProperty(name)?.GetValue(summary);
+            string[] Adjacencies(object summary) =>
+                (SummaryValue(summary, "exactAdjacencies") as IEnumerable<string> ?? Array.Empty<string>())
+                    .OrderBy(value => value, StringComparer.Ordinal).ToArray();
+
+            var baselineAdjacencies = Adjacencies(baselineSummary);
+            var correctedAdjacencies = Adjacencies(correctedSummary);
+            var lostAdjacencies = baselineAdjacencies.Except(correctedAdjacencies, StringComparer.Ordinal)
+                .OrderBy(value => value, StringComparer.Ordinal).ToArray();
+            var addedAdjacencies = correctedAdjacencies.Except(baselineAdjacencies, StringComparer.Ordinal)
+                .OrderBy(value => value, StringComparer.Ordinal).ToArray();
+            var report = new
+            {
+                schemaVersion = 1,
+                generatedAtUtc = DateTime.UtcNow,
+                experimentMode = "exclusive-territory-adjacency-delta-only",
+                experimentalOnly = true,
+                publishedGraphModified = false,
+                reconstructionExecuted = false,
+                parentRunId = 48908897465L,
+                parentArtifactId = 16587773230L,
+                maskCorrections = exclusiveTerritoryCorrectionDetails,
+                citySeedCoverage = new
+                {
+                    baselineCount = baselineUncoveredSeeds.Length,
+                    correctedCount = correctedUncoveredSeeds.Length,
+                    addedIds = correctedUncoveredSeeds.Except(baselineUncoveredSeeds).OrderBy(id => id).ToArray(),
+                    resolvedIds = baselineUncoveredSeeds.Except(correctedUncoveredSeeds).OrderBy(id => id).ToArray()
+                },
+                baseline = baselineSummary,
+                corrected = correctedSummary,
+                adjacencyDelta = new
+                {
+                    baselineCount = baselineAdjacencies.Length,
+                    correctedCount = correctedAdjacencies.Length,
+                    lost = lostAdjacencies,
+                    added = addedAdjacencies
+                },
+                sourceReadMilliseconds = sourceRead.ElapsedMilliseconds,
+                elapsedSeconds = total.Elapsed.TotalSeconds,
+                processWorkingSetBytes = Process.GetCurrentProcess().WorkingSet64
+            };
+            Directory.CreateDirectory(outDir);
+            var outputPath = Path.Combine(outDir, "global-frontier-territory-source-provenance.json");
+            await File.WriteAllTextAsync(outputPath,
+                JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }));
+            Console.WriteLine(
+                $"Territory adjacency delta audit saved: {outputPath}; " +
+                $"{baselineAdjacencies.Length}->{correctedAdjacencies.Length}, " +
+                $"{lostAdjacencies.Length} lost, {addedAdjacencies.Length} added, " +
+                $"{total.Elapsed.TotalSeconds:F1}s.");
+            return;
         }
 
         var cellComponentAuditWatch = Stopwatch.StartNew();
