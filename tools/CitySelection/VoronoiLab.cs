@@ -2704,15 +2704,15 @@ static partial class VoronoiLab
                 }).ToList();
             var candidateVariantType = candidateVariant?.GetType();
             var precomputedAdjacencies = candidateVariantType?.GetProperty("exactAdjacencies")?.GetValue(candidateVariant) as IEnumerable<string>;
-            var sourceAdjacencies = precomputedAdjacencies ?? ExactAdjacencyKeys(masks,
-                phase13Context is null ? null : phase13SourceExactAdjacencyGeometries);
+            var sourceAdjacencies = (precomputedAdjacencies ?? ExactAdjacencyKeys(masks,
+                phase13Context is null ? null : phase13SourceExactAdjacencyGeometries)).ToArray();
             var precomputedOverlaps = candidateVariantType?.GetProperty("overlaps")?.GetValue(candidateVariant) as IEnumerable<object>;
-            var sourceOverlaps = precomputedOverlaps ?? PositiveAreaOverlaps(masks,
-                phase13Context is null ? null : phase13SourceOverlapGeometries);
+            var sourceOverlaps = (precomputedOverlaps ?? PositiveAreaOverlaps(masks,
+                phase13Context is null ? null : phase13SourceOverlapGeometries)).ToArray();
             var precomputedToleranceAdjacencies = candidateVariantType?.GetProperty("toleranceOnlyAdjacencies")?.GetValue(candidateVariant) as IEnumerable<string>;
-            var sourceToleranceOnlyAdjacencies = precomputedToleranceAdjacencies ??
-                ToleranceOnlyAdjacencyKeys(masks, sourceAdjacencies);
-            var sourceOverlapCount = sourceOverlaps.Count();
+            var sourceToleranceOnlyAdjacencies = (precomputedToleranceAdjacencies ??
+                ToleranceOnlyAdjacencyKeys(masks, sourceAdjacencies)).ToArray();
+            var sourceOverlapCount = sourceOverlaps.Length;
             var sourceTopologyMilliseconds = sourceTopology.ElapsedMilliseconds;
             Console.WriteLine($"Candidate B {auditLabel}: source topology completed in " +
                 $"{sourceTopologyMilliseconds / 1000.0:F1}s.");
@@ -2917,6 +2917,7 @@ static partial class VoronoiLab
             var gainedAreaKm2Total = 0.0;
             var lostAreaKm2Total = 0.0;
             double territoryDifferenceMilliseconds = 0;
+            var topologicallyEqualTerritoryCount = 0;
             var territoryIndex = 0;
             foreach (var code in masks.Keys.OrderBy(code => code, StringComparer.Ordinal))
             {
@@ -2938,15 +2939,14 @@ static partial class VoronoiLab
                 rebuilt[code] = result;
                 var sourceMask = masks[code];
                 var equal = result.EqualsTopologically(sourceMask);
+                if (equal) topologicallyEqualTerritoryCount++;
                 var differenceTimer = Stopwatch.StartNew();
                 var gainedGeometry = equal ? GeometryFactory.CreatePolygon() : CandidateDifference(result, sourceMask);
                 var lostGeometry = equal ? GeometryFactory.CreatePolygon() : CandidateDifference(sourceMask, result);
                 var gained = GeometryAreaKm2(gainedGeometry);
                 var lost = GeometryAreaKm2(lostGeometry);
                 territoryDifferenceMilliseconds += differenceTimer.Elapsed.TotalMilliseconds;
-                territoryDifferenceGeometries[code] = (
-                    gained > 0.000001 ? gainedGeometry : GeometryFactory.CreatePolygon(),
-                    lost > 0.000001 ? lostGeometry : GeometryFactory.CreatePolygon());
+                territoryDifferenceGeometries[code] = (gainedGeometry, lostGeometry);
                 gainedAreaKm2Total += gained;
                 lostAreaKm2Total += lost;
                 var sourceAreaKm2 = GeometryAreaKm2(sourceMask);
@@ -2970,6 +2970,7 @@ static partial class VoronoiLab
                 missingTerritories = rebuilt.Where(item => item.Value.IsEmpty).Select(item => item.Key).ToArray(),
                 invalidTerritories = rebuilt.Where(item => !item.Value.IsEmpty && !item.Value.IsValid)
                     .Select(item => item.Key).ToArray(),
+                topologicallyEqualTerritoryCount,
                 differenceOverlayMilliseconds = territoryDifferenceMilliseconds,
                 retainedDifferenceGeometryCount = territoryDifferenceGeometries.Values.Count(item =>
                     !item.Gained.IsEmpty || !item.Lost.IsEmpty),
@@ -2980,31 +2981,168 @@ static partial class VoronoiLab
             Console.WriteLine($"Candidate B {auditLabel}: world coverage, adjacency and coastline validation started.");
             await SaveCheckpoint("world-coverage-and-adjacency-validation-started", new
             {
-                reconstructedTerritoryCount = rebuilt.Count, validationMilliseconds,
+                reconstructedTerritoryCount = rebuilt.Count,
+                topologicallyEqualTerritoryCount,
+                sourceOverlapPairCount = sourceOverlapCount,
+                validationMilliseconds,
                 processWorkingSetBytes = Process.GetCurrentProcess().WorkingSet64
             });
+            var rebuiltUnionTimer = Stopwatch.StartNew();
+            await SaveCheckpoint("rebuilt-world-union-started", new { territoryCount = rebuilt.Count });
             var rebuiltUnion = CandidateUnion(rebuilt.Values);
-            var gainedWorldCoverageKm2 = GeometryAreaKm2(CandidateDifference(rebuiltUnion, sourceUnion));
-            var lostWorldCoverageKm2 = GeometryAreaKm2(CandidateDifference(sourceUnion, rebuiltUnion));
-            var rebuiltAdjacencyObjects = ExactAdjacencies(rebuilt,
-                phase13Context is null ? null : phase13RebuiltExactAdjacencyGeometries);
-            var rebuiltAdjacencies = rebuiltAdjacencyObjects.Select(item =>
+            var rebuiltUnionTopologicallyEqualToSource = rebuiltUnion.EqualsTopologically(sourceUnion);
+            await SaveCheckpoint("rebuilt-world-union-complete", new
             {
-                var type = item.GetType();
-                return (string)type.GetProperty("a")!.GetValue(item)! + "-" +
-                    (string)type.GetProperty("b")!.GetValue(item)!;
-            }).ToArray();
+                componentCount = PolygonParts(rebuiltUnion),
+                sourceUnionComponentCount = PolygonParts(sourceUnion),
+                areaKm2 = GeometryAreaKm2(rebuiltUnion),
+                topologicallyEqualToSource = rebuiltUnionTopologicallyEqualToSource,
+                elapsedMilliseconds = rebuiltUnionTimer.ElapsedMilliseconds
+            });
+            var allTerritoriesTopologicallyEqual = topologicallyEqualTerritoryCount == masks.Count;
+            var canReuseSourceTopology = allTerritoriesTopologicallyEqual && rebuiltUnionTopologicallyEqualToSource;
+            var coverageDifferenceTimer = Stopwatch.StartNew();
+            await SaveCheckpoint("candidate-world-coverage-difference-started", new
+            {
+                sourceOverlapPairCount = sourceOverlapCount,
+                allTerritoriesTopologicallyEqual,
+                rebuiltUnionTopologicallyEqualToSource
+            });
+            Geometry gainedWorldCoverage;
+            Geometry lostWorldCoverage;
+            string worldCoverageDifferenceMethod;
+            if (canReuseSourceTopology)
+            {
+                gainedWorldCoverage = GeometryFactory.CreatePolygon();
+                lostWorldCoverage = GeometryFactory.CreatePolygon();
+                worldCoverageDifferenceMethod = "all-territories-topologically-equal-to-source";
+            }
+            else if (sourceOverlapCount == 0)
+            {
+                var territorialGainGeometries = territoryDifferenceGeometries.Values
+                    .Select(item => item.Gained).Where(geometry => !geometry.IsEmpty).ToArray();
+                var territorialLossGeometries = territoryDifferenceGeometries.Values
+                    .Select(item => item.Lost).Where(geometry => !geometry.IsEmpty).ToArray();
+                await SaveCheckpoint("candidate-world-coverage-gain-union-started", new
+                {
+                    inputGeometryCount = territorialGainGeometries.Length
+                });
+                var territorialGainUnion = CandidateUnion(territorialGainGeometries);
+                await SaveCheckpoint("candidate-world-coverage-gain-union-complete", new
+                {
+                    componentCount = PolygonParts(territorialGainUnion),
+                    areaKm2 = GeometryAreaKm2(territorialGainUnion)
+                });
+                await SaveCheckpoint("candidate-world-coverage-loss-union-started", new
+                {
+                    inputGeometryCount = territorialLossGeometries.Length
+                });
+                var territorialLossUnion = CandidateUnion(territorialLossGeometries);
+                await SaveCheckpoint("candidate-world-coverage-loss-union-complete", new
+                {
+                    componentCount = PolygonParts(territorialLossUnion),
+                    areaKm2 = GeometryAreaKm2(territorialLossUnion)
+                });
+                gainedWorldCoverage = territorialGainUnion.IsEmpty
+                    ? GeometryFactory.CreatePolygon()
+                    : CandidateDifference(territorialGainUnion, sourceUnion);
+                lostWorldCoverage = territorialLossUnion.IsEmpty || territorialGainUnion.IsEmpty
+                    ? territorialLossUnion
+                    : CandidateDifference(territorialLossUnion, territorialGainUnion);
+                worldCoverageDifferenceMethod = "territory-differences-with-disjoint-source-mask-partition";
+            }
+            else
+            {
+                gainedWorldCoverage = CandidateDifference(rebuiltUnion, sourceUnion);
+                lostWorldCoverage = CandidateDifference(sourceUnion, rebuiltUnion);
+                worldCoverageDifferenceMethod = "independent-world-union-difference-fallback-overlapping-source-masks";
+            }
+            var gainedWorldCoverageKm2 = GeometryAreaKm2(gainedWorldCoverage);
+            var lostWorldCoverageKm2 = GeometryAreaKm2(lostWorldCoverage);
+            var worldAreaDifferenceKm2 = GeometryAreaKm2(sourceUnion) - GeometryAreaKm2(rebuiltUnion);
+            var worldAreaIdentityResidualKm2 = Math.Abs(worldAreaDifferenceKm2 -
+                (lostWorldCoverageKm2 - gainedWorldCoverageKm2));
+            if (worldCoverageDifferenceMethod == "territory-differences-with-disjoint-source-mask-partition" &&
+                worldAreaIdentityResidualKm2 > 0.001)
+                throw new InvalidOperationException($"Territory-partitioned Method B coverage differs from the independent world-union area check by {worldAreaIdentityResidualKm2:R} km².");
+            await SaveCheckpoint("candidate-world-coverage-difference-complete", new
+            {
+                method = worldCoverageDifferenceMethod,
+                gainedCoverageKm2 = gainedWorldCoverageKm2,
+                lostCoverageKm2 = lostWorldCoverageKm2,
+                areaIdentityResidualKm2 = worldAreaIdentityResidualKm2,
+                elapsedMilliseconds = coverageDifferenceTimer.ElapsedMilliseconds
+            });
+
+            var rebuiltAdjacencyTimer = Stopwatch.StartNew();
+            await SaveCheckpoint("rebuilt-territory-adjacencies-started", new
+            {
+                reuseSourceResults = canReuseSourceTopology,
+                territoryCount = rebuilt.Count
+            });
+            string[] rebuiltAdjacencies = canReuseSourceTopology
+                ? sourceAdjacencies
+                : ExactAdjacencyKeys(rebuilt,
+                    phase13Context is null ? null : phase13RebuiltExactAdjacencyGeometries).ToArray();
+            if (canReuseSourceTopology && phase13Context is not null)
+            {
+                foreach (var item in phase13SourceExactAdjacencyGeometries)
+                    phase13RebuiltExactAdjacencyGeometries[item.Key] = item.Value;
+            }
+            await SaveCheckpoint("rebuilt-territory-adjacencies-complete", new
+            {
+                exactAdjacencyCount = rebuiltAdjacencies.Length,
+                reusedSourceResults = canReuseSourceTopology,
+                elapsedMilliseconds = rebuiltAdjacencyTimer.ElapsedMilliseconds
+            });
             var sourceAdjacencySet = sourceAdjacencies.ToHashSet(StringComparer.Ordinal);
             var rebuiltAdjacencySet = rebuiltAdjacencies.ToHashSet(StringComparer.Ordinal);
-            var rebuiltToleranceOnlyAdjacencies = ToleranceOnlyAdjacencyKeys(rebuilt, rebuiltAdjacencies);
+            string[] rebuiltToleranceOnlyAdjacencies = canReuseSourceTopology
+                ? sourceToleranceOnlyAdjacencies
+                : ToleranceOnlyAdjacencyKeys(rebuilt, rebuiltAdjacencies).ToArray();
             var sourceToleranceSet = sourceToleranceOnlyAdjacencies.ToHashSet(StringComparer.Ordinal);
             var rebuiltToleranceSet = rebuiltToleranceOnlyAdjacencies.ToHashSet(StringComparer.Ordinal);
-            var coastlineDifferenceKm = double.PositiveInfinity;
-            try { coastlineDifferenceKm = LengthKm(sourceUnion.Boundary.SymmetricDifference(rebuiltUnion.Boundary)); }
-            catch { }
+            var coastlineDifferenceKm = 0.0;
+            var coastlineTimer = Stopwatch.StartNew();
+            await SaveCheckpoint("rebuilt-coastline-validation-started", new
+            {
+                reuseSourceResults = canReuseSourceTopology,
+                sourceUnionTopologicallyEqual = rebuiltUnionTopologicallyEqualToSource
+            });
+            if (!canReuseSourceTopology)
+            {
+                coastlineDifferenceKm = double.PositiveInfinity;
+                try { coastlineDifferenceKm = LengthKm(sourceUnion.Boundary.SymmetricDifference(rebuiltUnion.Boundary)); }
+                catch { }
+            }
+            await SaveCheckpoint("rebuilt-coastline-validation-complete", new
+            {
+                coastlineDifferenceKm,
+                reusedSourceResults = canReuseSourceTopology,
+                elapsedMilliseconds = coastlineTimer.ElapsedMilliseconds
+            });
 
-            var outputOverlaps = PositiveAreaOverlaps(rebuilt,
-                phase13Context is null ? null : phase13RebuiltOverlapGeometries);
+            var overlapAuditTimer = Stopwatch.StartNew();
+            await SaveCheckpoint("rebuilt-territory-overlap-audit-started", new
+            {
+                reuseSourceResults = canReuseSourceTopology,
+                territoryCount = rebuilt.Count
+            });
+            object[] outputOverlaps = canReuseSourceTopology
+                ? sourceOverlaps
+                : PositiveAreaOverlaps(rebuilt,
+                    phase13Context is null ? null : phase13RebuiltOverlapGeometries).ToArray();
+            if (canReuseSourceTopology && phase13Context is not null)
+            {
+                foreach (var item in phase13SourceOverlapGeometries)
+                    phase13RebuiltOverlapGeometries[item.Key] = item.Value;
+            }
+            await SaveCheckpoint("rebuilt-territory-overlap-audit-complete", new
+            {
+                overlapPairCount = outputOverlaps.Length,
+                reusedSourceResults = canReuseSourceTopology,
+                elapsedMilliseconds = overlapAuditTimer.ElapsedMilliseconds
+            });
             var candidateOutputValidationMilliseconds = phase.ElapsedMilliseconds;
             object? phase13InspectionArtifacts = null;
             if (phase13Context is not null)
@@ -3077,22 +3215,27 @@ static partial class VoronoiLab
                 reconstructedTerritoryCount = rebuilt.Count,
                 missingTerritories = rebuilt.Where(item => item.Value.IsEmpty).Select(item => item.Key).ToArray(),
                 invalidTerritories = rebuilt.Where(item => !item.Value.IsEmpty && !item.Value.IsValid).Select(item => item.Key).ToArray(),
+                topologicallyEqualTerritoryCount,
+                allTerritoriesTopologicallyEqual,
+                reusedSourceTopologyResults = canReuseSourceTopology,
                 unassignedFaceCount, excludedWaterFaceCount, multiSourceFaceCount, multiSourceFaceAreaKm2,
                 partialCoverageFaceCount,
                 ambiguousFaceSamples = ambiguousFaces,
                 reconstructedAdjacencyCount = rebuiltAdjacencies.Length,
-                reconstructedToleranceOnlyAdjacencyCount = rebuiltToleranceOnlyAdjacencies.Count,
+                reconstructedToleranceOnlyAdjacencyCount = rebuiltToleranceOnlyAdjacencies.Length,
                 lostAdjacencies = sourceAdjacencies.Except(rebuiltAdjacencySet, StringComparer.Ordinal).ToArray(),
                 addedAdjacencies = rebuiltAdjacencies.Except(sourceAdjacencySet, StringComparer.Ordinal).ToArray(),
                 sourceToleranceOnlyAdjacencies,
                 reconstructedToleranceOnlyAdjacencies = rebuiltToleranceOnlyAdjacencies,
                 lostToleranceOnlyAdjacencies = sourceToleranceOnlyAdjacencies.Except(rebuiltToleranceSet, StringComparer.Ordinal).ToArray(),
                 addedToleranceOnlyAdjacencies = rebuiltToleranceOnlyAdjacencies.Except(sourceToleranceSet, StringComparer.Ordinal).ToArray(),
-                reconstructedOverlapPairCount = outputOverlaps.Count,
+                reconstructedOverlapPairCount = outputOverlaps.Length,
                 reconstructedOverlaps = outputOverlaps,
                 sourceUnionAreaKm2 = GeometryAreaKm2(sourceUnion),
                 reconstructedUnionAreaKm2 = GeometryAreaKm2(rebuiltUnion),
                 gainedWorldCoverageKm2, lostWorldCoverageKm2,
+                worldCoverageDifferenceMethod,
+                worldAreaIdentityResidualKm2,
                 sourceUnionComponentCount = PolygonParts(sourceUnion),
                 reconstructedUnionComponentCount = PolygonParts(rebuiltUnion),
                 sourceUnionInteriorRingCount = InteriorRings(sourceUnion),
@@ -3107,6 +3250,11 @@ static partial class VoronoiLab
                     sourceTopologyMilliseconds, contourExtractionMilliseconds, nodingAndDissolutionMilliseconds,
                     faceExtractionMilliseconds, attributionMilliseconds,
                     outputTerritorySurfaceComparisonMilliseconds = validationMilliseconds,
+                    rebuiltWorldUnionMilliseconds = rebuiltUnionTimer.ElapsedMilliseconds,
+                    worldCoverageDifferenceMilliseconds = coverageDifferenceTimer.ElapsedMilliseconds,
+                    rebuiltAdjacencyAuditMilliseconds = rebuiltAdjacencyTimer.ElapsedMilliseconds,
+                    coastlineValidationMilliseconds = coastlineTimer.ElapsedMilliseconds,
+                    overlapAuditMilliseconds = overlapAuditTimer.ElapsedMilliseconds,
                     worldCoverageAdjacencyAndCoastlineValidationMilliseconds = candidateOutputValidationMilliseconds
                 },
                 elapsedMilliseconds = total.ElapsedMilliseconds,
