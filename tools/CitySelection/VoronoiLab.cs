@@ -1713,7 +1713,7 @@ static class VoronoiLab
                 }
                 catch (Exception error) { differenceError = error.Message; }
 
-                var componentPoint = component.PointOnSurface();
+                var componentPoint = component.PointOnSurface;
                 var pointCandidates = candidateMaskIndex.Query(componentPoint.EnvelopeInternal)
                     .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
                 var pointCoveringTerritories = pointCandidates
@@ -1967,8 +1967,8 @@ static class VoronoiLab
             var parts = geometries.Where(geometry => !geometry.IsEmpty).ToArray();
             if (parts.Length == 0) return GeometryFactory.CreatePolygon();
             Geometry merged;
-            try { merged = UnaryUnionOp.Union(parts); }
-            catch { merged = UnaryUnionOp.Union(parts.Select(geometry => geometry.Buffer(0)).ToArray()); }
+            try { merged = UnaryUnionOp.Union((IEnumerable<Geometry>)parts); }
+            catch { merged = UnaryUnionOp.Union((IEnumerable<Geometry>)parts.Select(geometry => geometry.Buffer(0)).ToArray()); }
             return merged.IsValid ? merged : merged.Buffer(0);
         }
 
@@ -2229,7 +2229,7 @@ static class VoronoiLab
                 inputSegmentStats, contourExtractionMilliseconds,
                 processWorkingSetBytes = Process.GetCurrentProcess().WorkingSet64
             });
-            var noded = UnaryUnionOp.Union(contours);
+            var noded = UnaryUnionOp.Union((Geometry)contours);
             var nodingAndDissolutionMilliseconds = phase.ElapsedMilliseconds;
             var nodedSegmentStats = SegmentStats(noded);
             var nodedGeometryValid = noded.IsValid;
@@ -2460,7 +2460,8 @@ static class VoronoiLab
                 sourceMaskUnionInteriorRingCount = InteriorRings(sourceUnion),
                 sourceExactAdjacencyCount = sourceAdjacencySet.Count,
                 sourceToleranceOnlyAdjacencyCount = sourceToleranceOnlyAdjacencies.Count(),
-                sourceOverlapPairCount, sourceOverlaps,
+                sourceOverlapPairCount = sourceOverlapCount,
+                sourceOverlaps,
                 contourComponentCount = contours.NumGeometries,
                 contourVertexCount = contours.NumPoints,
                 inputSegmentStats, nodedSegmentStats, nodedGeometryValid,
@@ -2481,7 +2482,7 @@ static class VoronoiLab
                 lostAdjacencies = sourceAdjacencies.Except(rebuiltAdjacencySet, StringComparer.Ordinal).ToArray(),
                 addedAdjacencies = rebuiltAdjacencies.Except(sourceAdjacencySet, StringComparer.Ordinal).ToArray(),
                 sourceToleranceOnlyAdjacencies,
-                reconstructedToleranceOnlyAdjacencies,
+                reconstructedToleranceOnlyAdjacencies = rebuiltToleranceOnlyAdjacencies,
                 lostToleranceOnlyAdjacencies = sourceToleranceOnlyAdjacencies.Except(rebuiltToleranceSet, StringComparer.Ordinal).ToArray(),
                 addedToleranceOnlyAdjacencies = rebuiltToleranceOnlyAdjacencies.Except(sourceToleranceSet, StringComparer.Ordinal).ToArray(),
                 reconstructedOverlapPairCount = outputOverlaps.Count,
