@@ -611,13 +611,16 @@ static partial class VoronoiLab
                         {
                             crossTerritoryCellOverlapPairCount++;
                             crossTerritoryCellOverlapAreaKm2 += areaKm2;
-                    }
+                        }
+                        var cellIdA = phaseCells[i].City.Id;
+                        var cellIdB = phaseCells[j].City.Id;
+                        var pair = cellIdA <= cellIdB ? (cellIdA, cellIdB) : (cellIdB, cellIdA);
                         if (areaKm2 > 0.01 || overlapDiagnostics.Count < 100)
                         {
                             overlapDiagnostics.Add(new
                             {
-                                cellA = phaseCells[i].City.Id,
-                                cellB = phaseCells[j].City.Id,
+                                cellA = cellIdA,
+                                cellB = cellIdB,
                                 territoryA = phaseCells[i].TerritoryCode,
                                 territoryB = phaseCells[j].TerritoryCode,
                                 sameTerritory,
@@ -1784,18 +1787,6 @@ static partial class VoronoiLab
             if (geometry is not GeometryCollection collection) yield break;
             for (var i = 0; i < collection.NumGeometries; i++)
                 foreach (var nested in EnumeratePolygons(collection.GetGeometryN(i))) yield return nested;
-        }
-
-        static double LengthKm(Geometry geometry)
-        {
-            return EnumerateLines(geometry).Sum(line =>
-            {
-                var coordinates = line.Coordinates;
-                var totalKm = 0.0;
-                for (var i = 1; i < coordinates.Length; i++)
-                    totalKm += HaversineMeters(coordinates[i - 1], coordinates[i]) / 1000.0;
-                return totalKm;
-            });
         }
 
         static double EnvelopeDistanceMeters(Coordinate point, Envelope envelope)

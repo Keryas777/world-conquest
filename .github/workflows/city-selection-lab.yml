@@ -210,7 +210,7 @@ jobs:
             echo "Reusable artifact does not contain completed Phase 1.3 results." >&2
             exit 1
           fi
-          if [[ "${{ steps.scope.outputs.phase13_qualification_only }}" == "true" || "${{ steps.scope.outputs.viewer_only }}" == "true" ]]; then
+          if [[ -f data/generated/global-frontier-preview/global-frontier-inspection-manifest.json ]]; then
             node tools/CitySelection/package-global-frontier-standalone.cjs data/generated/global-frontier-preview
           fi
       - name: Test global viewer on Playwright WebKit mobile
