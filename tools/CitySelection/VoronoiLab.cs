@@ -1612,7 +1612,7 @@ static class VoronoiLab
         }
 
         var cellComponentAuditWatch = Stopwatch.StartNew();
-        var cellComponentIssues = new List<object>();
+        var componentsNotFullyCovered = new List<object>();
         var invalidCellGeometries = new List<object>();
         var preparedCandidateMasks = canonicalCandidateMasks.ToDictionary(
             item => item.Key,
@@ -1624,7 +1624,7 @@ static class VoronoiLab
         candidateMaskIndex.Build();
         var cellPolygonComponentCount = 0;
         var cellInteriorRingCount = 0;
-        var offTerritoryComponentCount = 0;
+        var componentNotFullyCoveredCount = 0;
         var componentsWhollyCoveredByOtherTerritory = 0;
         var outsideExpectedMaskAreaKm2 = 0.0;
         Console.WriteLine($"Published-cell component geography audit started for {cells.Length:N0} cells.");
@@ -1642,7 +1642,7 @@ static class VoronoiLab
             {
                 Console.WriteLine($"Published-cell component audit {cellIndex}/{cells.Length}; " +
                     $"{cellComponentAuditWatch.Elapsed.TotalSeconds:F1}s, " +
-                    $"{offTerritoryComponentCount} off-mask components.");
+                    $"{componentNotFullyCoveredCount} components not fully covered by masks.");
                 var checkpoint = new
                 {
                     schemaVersion = 1, status = "checkpoint", experimentalOnly = true,
@@ -1650,9 +1650,9 @@ static class VoronoiLab
                     completedCells = cellIndex, totalCells = cells.Length,
                     cellPolygonComponentCount, cellInteriorRingCount,
                     invalidCellGeometryCount = invalidCellGeometries.Count,
-                    offTerritoryComponentCount, componentsWhollyCoveredByOtherTerritory,
+                    componentNotFullyCoveredCount, componentsWhollyCoveredByOtherTerritory,
                     outsideExpectedMaskAreaKm2,
-                    largestOffTerritoryComponents = cellComponentIssues.OrderByDescending(item =>
+                    largestCoverageResidualComponents = componentsNotFullyCovered.OrderByDescending(item =>
                         (double?)item.GetType().GetProperty("outsideExpectedMaskAreaKm2")?.GetValue(item) ?? 0)
                         .Take(50).ToArray(),
                     processWorkingSetBytes = Process.GetCurrentProcess().WorkingSet64
@@ -1702,7 +1702,7 @@ static class VoronoiLab
                 var expectedMask = canonicalCandidateMasks[territoryCode];
                 if (preparedCandidateMasks[territoryCode].Covers(component)) continue;
 
-                offTerritoryComponentCount++;
+                componentNotFullyCoveredCount++;
                 var componentAreaKm2 = GeometryAreaKm2(component);
                 double? outsideAreaKm2 = null;
                 string? differenceError = null;
@@ -1728,7 +1728,7 @@ static class VoronoiLab
                     componentsWhollyCoveredByOtherTerritory++;
 
                 var bounds = component.EnvelopeInternal;
-                cellComponentIssues.Add(new
+                componentsNotFullyCovered.Add(new
                 {
                     id = cellId,
                     name = cell.GetProperty("name").GetString(),
@@ -1756,10 +1756,10 @@ static class VoronoiLab
             invalidOrEmptyCellGeometries = invalidCellGeometries,
             cellPolygonComponentCount,
             cellInteriorRingCount,
-            offTerritoryComponentCount,
+            componentNotFullyCoveredCount,
             componentsWhollyCoveredByOtherTerritory,
             outsideExpectedMaskAreaKm2,
-            offTerritoryComponents = cellComponentIssues.OrderByDescending(item =>
+            componentsNotFullyCovered = componentsNotFullyCovered.OrderByDescending(item =>
                 (double?)item.GetType().GetProperty("outsideExpectedMaskAreaKm2")?.GetValue(item) ?? 0).ToArray(),
             elapsedMilliseconds = cellComponentAuditWatch.ElapsedMilliseconds,
             processWorkingSetBytes = Process.GetCurrentProcess().WorkingSet64
@@ -1773,7 +1773,7 @@ static class VoronoiLab
             }, new JsonSerializerOptions { WriteIndented = true }));
         Console.WriteLine($"Published-cell component geography audit completed in " +
             $"{cellComponentAuditWatch.Elapsed.TotalSeconds:F1}s; {cellPolygonComponentCount:N0} components, " +
-            $"{offTerritoryComponentCount:N0} outside their candidate territory mask, " +
+            $"{componentNotFullyCoveredCount:N0} not fully covered by their candidate territory mask, " +
             $"{invalidCellGeometries.Count:N0} invalid/empty cells.");
 
         var variantsStarted = Stopwatch.StartNew();
@@ -1831,13 +1831,27 @@ static class VoronoiLab
         {
             object? Read(string name) => audit.GetType().GetProperty(name)?.GetValue(audit);
             bool EmptyArray(string name) => Read(name) is Array values && values.Length == 0;
-            bool Zero(string name) => Read(name) is not null &&
+            bool ZeroInt(string name) => Read(name) is not null &&
                 Convert.ToInt32(Read(name), CultureInfo.InvariantCulture) == 0;
+            bool ZeroDouble(string name) => Read(name) is not null &&
+                Convert.ToDouble(Read(name), CultureInfo.InvariantCulture) == 0.0;
+            bool AllTerritoriesTopologicallyEqual() =>
+                Read("territories") is IEnumerable<object> values &&
+                values.All(value => value.GetType().GetProperty("topologicallyEqual")?.GetValue(value) is true);
+
             return string.Equals(Read("status") as string, "completed", StringComparison.Ordinal) &&
                 Read("nodedGeometryValid") is true &&
                 EmptyArray("missingTerritories") && EmptyArray("invalidTerritories") &&
-                Zero("invalidFaceCount") && Zero("dangleCount") && Zero("cutEdgeCount") &&
-                Zero("invalidRingCount") && Zero("unassignedFaceCount");
+                EmptyArray("lostAdjacencies") && EmptyArray("addedAdjacencies") &&
+                ZeroInt("invalidFaceCount") && ZeroInt("dangleCount") && ZeroInt("cutEdgeCount") &&
+                ZeroInt("invalidRingCount") && ZeroInt("unassignedFaceCount") &&
+                ZeroDouble("totalTerritoryGainedAreaKm2") && ZeroDouble("totalTerritoryLostAreaKm2") &&
+                ZeroDouble("gainedWorldCoverageKm2") && ZeroDouble("lostWorldCoverageKm2") &&
+                ZeroDouble("coastlineSymmetricDifferenceKm") &&
+                Read("sourceOverlapPairCount") is not null &&
+                Convert.ToInt32(Read("sourceOverlapPairCount"), CultureInfo.InvariantCulture) ==
+                Convert.ToInt32(Read("reconstructedOverlapPairCount"), CultureInfo.InvariantCulture) &&
+                AllTerritoriesTopologicallyEqual();
         }
 
         foreach (var testCase in focusedNetworkCases)
@@ -2446,8 +2460,6 @@ static class VoronoiLab
                 variant = "no-POSTAL-plus-Crimea-exclusive-from-RU",
                 auditLabel,
                 experimentalOnly = true, publishedGraphModified = false,
-                publishedCellComponentAudit,
-                completedFocusedNetworkAudits = completedFocusedAudits,
                 reconstructionMethod = "All source contours -> NTS UnaryUnion noding and dissolution -> Polygonizer -> whole-face mask coverage attribution; no area tolerance is used to assign a partially covered face.",
                 sourceCellCount = cities.Count,
                 sourceMaskTerritoryCount = masks.Count,
@@ -2518,9 +2530,7 @@ static class VoronoiLab
                 schemaVersion = 1, status = "failed",
                 variant = "no-POSTAL-plus-Crimea-exclusive-from-RU",
                 auditLabel,
-                experimentalOnly = true, publishedGraphModified = false,
-                publishedCellComponentAudit,
-                completedFocusedNetworkAudits = completedFocusedAudits, stage,
+                experimentalOnly = true, publishedGraphModified = false, stage,
                 errorType = error.GetType().FullName, error = error.Message,
                 elapsedMilliseconds = total.ElapsedMilliseconds,
                 processWorkingSetBytes = Process.GetCurrentProcess().WorkingSet64
