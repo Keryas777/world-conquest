@@ -102,6 +102,20 @@ static class Program
             return;
         }
 
+        if (args.Contains("--global-frontier-territory-exclusivity-experiment-only", StringComparer.OrdinalIgnoreCase))
+        {
+            var publishedGraph = Path.Combine("docs", "voronoi-graph.json");
+            var localGraph = Path.Combine(outDir, "voronoi-graph.json");
+            if (!File.Exists(publishedGraph))
+                throw new FileNotFoundException("Territory exclusivity experiment requires docs/voronoi-graph.json.", publishedGraph);
+
+            File.Copy(publishedGraph, localGraph, overwrite: true);
+            GlobalFrontierLab.RunSelfTests();
+            VoronoiLab.RunSerializationSelfTests();
+            await VoronoiLab.RunTerritorySourceProvenanceAuditAsync(outDir, exclusiveOverlayOnly: true);
+            return;
+        }
+
         if (args.Contains("--global-frontier-source-network-targeted-only", StringComparer.OrdinalIgnoreCase))
         {
             var publishedGraph = Path.Combine("docs", "voronoi-graph.json");

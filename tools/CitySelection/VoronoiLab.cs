@@ -1144,7 +1144,7 @@ static class VoronoiLab
         return result;
     }
 
-    public static async Task RunTerritorySourceProvenanceAuditAsync(string outDir)
+    public static async Task RunTerritorySourceProvenanceAuditAsync(string outDir, bool exclusiveOverlayOnly = false)
     {
         var total = Stopwatch.StartNew();
         const double adjacencyLengthFloorDegrees = 1e-6;
@@ -1385,6 +1385,56 @@ static class VoronoiLab
         Console.WriteLine(
             $"Territory provenance: 243-mask variants and existing island patches ready, " +
             $"{sourceRead.Elapsed.TotalSeconds:F1}s after source-read start.");
+
+        var exclusiveCandidateMasks = new Dictionary<string, Geometry>(
+            canonicalCandidateMasks.ToDictionary(pair => pair.Key, pair => pair.Value.Copy(), StringComparer.OrdinalIgnoreCase),
+            StringComparer.OrdinalIgnoreCase);
+        var exclusiveTerritoryCorrectionDetails = new List<object>();
+        var exclusiveTerritoryCorrectionPairs = new[]
+        {
+            (parentCode: "RS", separateCode: "XK", rationale: "XK is explicitly represented as an independent territoryCode in the living specification."),
+            (parentCode: "NO", separateCode: "SJ", rationale: "SJ is a separate geographic territoryCode in the published graph."),
+            (parentCode: "GB", separateCode: "SH", rationale: "SH is a separate geographic territoryCode in the published graph."),
+            (parentCode: "GB", separateCode: "IO", rationale: "IO is a separate geographic territoryCode in the published graph.")
+        };
+        if (exclusiveOverlayOnly)
+        {
+            foreach (var correction in exclusiveTerritoryCorrectionPairs)
+            {
+                if (!exclusiveCandidateMasks.TryGetValue(correction.parentCode, out var parentMask) ||
+                    !exclusiveCandidateMasks.TryGetValue(correction.separateCode, out var separateMask))
+                    throw new InvalidOperationException(
+                        $"Exclusive territory experiment requires masks {correction.parentCode} and {correction.separateCode}.");
+
+                Geometry overlapBefore;
+                try { overlapBefore = parentMask.Intersection(separateMask); }
+                catch { overlapBefore = parentMask.Buffer(0).Intersection(separateMask.Buffer(0)); }
+                var overlapAreaBeforeKm2 = GeometryAreaKm2(overlapBefore);
+                var parentAreaBeforeKm2 = GeometryAreaKm2(parentMask);
+                var correctedParent = Difference(parentMask, separateMask);
+                if (correctedParent.IsEmpty || !correctedParent.IsValid)
+                    throw new InvalidOperationException(
+                        $"Exclusive territory correction {correction.parentCode}-{correction.separateCode} produced an empty or invalid parent mask.");
+                exclusiveCandidateMasks[correction.parentCode] = correctedParent;
+
+                Geometry overlapAfter;
+                try { overlapAfter = correctedParent.Intersection(separateMask); }
+                catch { overlapAfter = correctedParent.Buffer(0).Intersection(separateMask.Buffer(0)); }
+                exclusiveTerritoryCorrectionDetails.Add(new
+                {
+                    parentTerritoryCode = correction.parentCode,
+                    separatelyRepresentedTerritoryCode = correction.separateCode,
+                    rationale = correction.rationale,
+                    overlapAreaBeforeKm2,
+                    removedAreaKm2 = Math.Max(0, parentAreaBeforeKm2 - GeometryAreaKm2(correctedParent)),
+                    overlapAreaAfterKm2 = GeometryAreaKm2(overlapAfter),
+                    parentAreaBeforeKm2,
+                    parentAreaAfterKm2 = GeometryAreaKm2(correctedParent),
+                    parentGeometryValid = correctedParent.IsValid,
+                    appliedToPublishedGraph = false
+                });
+            }
+        }
 
         object? publishedCellComponentAudit = null;
 
@@ -1779,7 +1829,7 @@ static class VoronoiLab
         var variantsStarted = Stopwatch.StartNew();
         object variants;
         object? candidateVariantSummary;
-        var runFullVariantAudit = string.Equals(
+        var runFullVariantAudit = !exclusiveOverlayOnly && string.Equals(
             Environment.GetEnvironmentVariable("WORLD_CONQUEST_RUN_FULL_TERRITORY_VARIANTS"),
             "1", StringComparison.Ordinal);
         if (runFullVariantAudit)
@@ -1821,12 +1871,36 @@ static class VoronoiLab
                     .ToArray(),
                 StringComparer.OrdinalIgnoreCase);
         var focusedCandidateNetworkAudits = new List<object>();
-        var focusedNetworkCases = new[]
-        {
-            (name: "sierra-leone-somalia", codes: new[] { "SL", "SO" }),
-            (name: "korea-russia-crimea", codes: new[] { "KR", "RU", "XC" }),
-            (name: "cameroon-douala", codes: new[] { "CM", "NG", "GQ", "TD", "CF", "CG", "GA" })
-        };
+        var focusedNetworkCases = exclusiveOverlayOnly
+            ? new (string name, string[] codes)[]
+            {
+                ("serbia-kosovo-exclusive", new[] { "RS", "XK" }),
+                ("norway-svalbard-exclusive", new[] { "NO", "SJ" }),
+                ("british-overseas-exclusive", new[] { "GB", "SH", "IO" }),
+                ("unresolved-uae-iran-overlap", new[] { "AE", "IR" })
+            }
+            : new (string name, string[] codes)[]
+            {
+                ("sierra-leone-somalia", new[] { "SL", "SO" }),
+                ("korea-russia-crimea", new[] { "KR", "RU", "XC" }),
+                ("cameroon-douala", new[] { "CM", "NG", "GQ", "TD", "CF", "CG", "GA" })
+            };
+        var activeCandidateMasks = exclusiveOverlayOnly ? exclusiveCandidateMasks : canonicalCandidateMasks;
+        long[] UncoveredSeedIds(IReadOnlyDictionary<string, Geometry> masks) =>
+            cities.Where(city =>
+            {
+                var code = territoryByCityId[city.Id];
+                return !masks.TryGetValue(code, out var mask) ||
+                    !mask.Covers(GeometryFactory.CreatePoint(new Coordinate(city.Lon, city.Lat)));
+            }).Select(city => city.Id).OrderBy(id => id).ToArray();
+        var baseCandidateUncoveredSeedIds = exclusiveOverlayOnly
+            ? UncoveredSeedIds(canonicalCandidateMasks)
+            : Array.Empty<long>();
+        var activeCandidateUncoveredSeedIds = exclusiveOverlayOnly
+            ? UncoveredSeedIds(exclusiveCandidateMasks)
+            : Array.Empty<long>();
+        var addedUncoveredSeedIds = activeCandidateUncoveredSeedIds.Except(baseCandidateUncoveredSeedIds).ToArray();
+        var resolvedUncoveredSeedIds = baseCandidateUncoveredSeedIds.Except(activeCandidateUncoveredSeedIds).ToArray();
         bool CandidateNetworkAuditPassed(object audit)
         {
             object? Read(string name) => audit.GetType().GetProperty(name)?.GetValue(audit);
@@ -1857,7 +1931,7 @@ static class VoronoiLab
         foreach (var testCase in focusedNetworkCases)
         {
             var codes = testCase.codes.ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var focusedMasks = canonicalCandidateMasks
+            var focusedMasks = activeCandidateMasks
                 .Where(item => codes.Contains(item.Key))
                 .ToDictionary(item => item.Key, item => item.Value, StringComparer.OrdinalIgnoreCase);
             var focusedCities = cities.Where(city =>
@@ -1880,27 +1954,48 @@ static class VoronoiLab
 
         object candidateNetworkReconstruction;
         if (focusedCandidateNetworkAudits.Count == focusedNetworkCases.Length &&
-            focusedCandidateNetworkAudits.All(CandidateNetworkAuditPassed))
+            focusedCandidateNetworkAudits.All(CandidateNetworkAuditPassed) &&
+            (!exclusiveOverlayOnly || addedUncoveredSeedIds.Length == 0))
         {
+            var networkVariant = exclusiveOverlayOnly
+                ? new
+                {
+                    variant = "no-POSTAL-Crimea-plus-separate-territory-exclusivity",
+                    parentVariant = "no-POSTAL-plus-Crimea-exclusive-from-RU",
+                    parentRunId = 48908897465L,
+                    parentArtifactId = 16587773230L,
+                    corrections = exclusiveTerritoryCorrectionDetails,
+                    baseUncoveredCitySeedCount = baseCandidateUncoveredSeedIds.Length,
+                    correctedUncoveredCitySeedCount = activeCandidateUncoveredSeedIds.Length,
+                    addedUncoveredCitySeedCount = addedUncoveredSeedIds.Length,
+                    addedUncoveredCitySeedIds,
+                    resolvedUncoveredCitySeedCount = resolvedUncoveredSeedIds.Length,
+                    passedNewCitySeedCoverageGate = addedUncoveredSeedIds.Length == 0
+                }
+                : candidateVariantSummary;
             candidateNetworkReconstruction = await ReconstructCandidateTerritoryNetworkAsync(
-                outDir, canonicalCandidateMasks, cities, territoryByCityId, ownerCodesByTerritory,
-                candidateVariantSummary, publishedCellComponentAudit,
-                auditLabel: "world", completedFocusedAudits: focusedCandidateNetworkAudits);
+                outDir, activeCandidateMasks, cities, territoryByCityId, ownerCodesByTerritory,
+                networkVariant, publishedCellComponentAudit,
+                auditLabel: exclusiveOverlayOnly ? "world-separate-territory-exclusivity" : "world",
+                completedFocusedAudits: focusedCandidateNetworkAudits);
         }
         else
         {
             candidateNetworkReconstruction = new
             {
                 status = "skipped",
-                reason = "At least one focused candidate-network case did not pass the topology gate.",
+                reason = exclusiveOverlayOnly && addedUncoveredSeedIds.Length > 0
+                    ? "The experimental exclusivity overlay places previously covered source-city seeds outside their territory masks; global B reconstruction is withheld pending geographic/code review."
+                    : "At least one focused candidate-network case did not pass the topology gate.",
                 publishedGraphModified = false
             };
         }
 
         var report = new
         {
-            schemaVersion = 3,
+            schemaVersion = 4,
             generatedAtUtc = DateTime.UtcNow,
+            experimentMode = exclusiveOverlayOnly ? "separate-territory-exclusivity-experiment" : "base-candidate-provenance-and-network",
             provenanceScope = "Natural Earth master files whose latest path commits at the audit date were 2022 commits; hashes are recorded for the fetched source bytes. Historical inputs were not pinned by the original generator.",
             historicalStaticSourceCommits = new
             {
@@ -1922,6 +2017,22 @@ static class VoronoiLab
             variants,
             publishedCellComponentAudit,
             focusedCandidateNetworkReconstructions = focusedCandidateNetworkAudits,
+            exclusiveTerritoryOverlay = exclusiveOverlayOnly
+                ? new
+                {
+                    parentVariant = "no-POSTAL-plus-Crimea-exclusive-from-RU",
+                    parentRunId = 48908897465L,
+                    parentArtifactId = 16587773230L,
+                    corrections = exclusiveTerritoryCorrectionDetails,
+                    baseUncoveredCitySeedCount = baseCandidateUncoveredSeedIds.Length,
+                    correctedUncoveredCitySeedCount = activeCandidateUncoveredSeedIds.Length,
+                    addedUncoveredCitySeedCount = addedUncoveredSeedIds.Length,
+                    addedUncoveredCitySeedIds,
+                    resolvedUncoveredCitySeedCount = resolvedUncoveredSeedIds.Length,
+                    resolvedUncoveredCitySeedIds,
+                    passedNewCitySeedCoverageGate = addedUncoveredSeedIds.Length == 0
+                }
+                : null,
             canonicalCandidateNetworkReconstruction = candidateNetworkReconstruction,
             matchedFocusedFeatures = targetFeatureAudit,
             sourceReadMilliseconds = sourceRead.ElapsedMilliseconds,
@@ -1952,6 +2063,8 @@ static class VoronoiLab
         var total = Stopwatch.StartNew();
         var outputPath = Path.Combine(outDir, "global-frontier-territory-source-provenance.json");
         var stage = "candidate-mask-validation";
+        var candidateVariantName = candidateVariant?.GetType().GetProperty("variant")?.GetValue(candidateVariant) as string
+            ?? "no-POSTAL-plus-Crimea-exclusive-from-RU";
         Directory.CreateDirectory(outDir);
 
         async Task SaveCheckpoint(string checkpointStage, object details)
@@ -1960,7 +2073,7 @@ static class VoronoiLab
             {
                 schemaVersion = 1,
                 status = checkpointStage == "completed" ? "completed" : checkpointStage == "failed" ? "failed" : "checkpoint",
-                variant = "no-POSTAL-plus-Crimea-exclusive-from-RU",
+                variant = candidateVariantName,
                 auditLabel,
                 experimentalOnly = true,
                 publishedGraphModified = false,
@@ -2457,7 +2570,7 @@ static class VoronoiLab
             var resultSummary = new
             {
                 schemaVersion = 1, status = "completed",
-                variant = "no-POSTAL-plus-Crimea-exclusive-from-RU",
+                variant = candidateVariantName,
                 auditLabel,
                 experimentalOnly = true, publishedGraphModified = false,
                 reconstructionMethod = "All source contours -> NTS UnaryUnion noding and dissolution -> Polygonizer -> whole-face mask coverage attribution; no area tolerance is used to assign a partially covered face.",
@@ -2528,7 +2641,7 @@ static class VoronoiLab
             var failure = new
             {
                 schemaVersion = 1, status = "failed",
-                variant = "no-POSTAL-plus-Crimea-exclusive-from-RU",
+                variant = candidateVariantName,
                 auditLabel,
                 experimentalOnly = true, publishedGraphModified = false, stage,
                 errorType = error.GetType().FullName, error = error.Message,
