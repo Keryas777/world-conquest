@@ -1187,7 +1187,9 @@ static partial class VoronoiLab
         Directory.CreateDirectory(cacheDir);
 
         var graphPath = Path.Combine("docs", "voronoi-graph.json");
-        using var graphDocument = JsonDocument.Parse(await File.ReadAllBytesAsync(graphPath));
+        var graphBytes = await File.ReadAllBytesAsync(graphPath);
+        var sourceGraphSha256 = Convert.ToHexString(SHA256.HashData(graphBytes)).ToLowerInvariant();
+        using var graphDocument = JsonDocument.Parse(graphBytes);
         var cells = graphDocument.RootElement.GetProperty("cells").EnumerateArray().ToArray();
         var cities = cells.Select(cell => new City(
             cell.GetProperty("id").GetInt64(),
@@ -1937,6 +1939,8 @@ static partial class VoronoiLab
                 reconstructionExecuted = false,
                 parentRunId = 48908897465L,
                 parentArtifactId = 16587773230L,
+                sourceGraphSha256,
+                sourceHashes,
                 maskCorrections = exclusiveTerritoryCorrectionDetails,
                 citySeedCoverage = new
                 {
@@ -2909,8 +2913,10 @@ static partial class VoronoiLab
             phase.Restart();
             var rebuilt = new Dictionary<string, Geometry>(StringComparer.Ordinal);
             var perTerritory = new List<object>();
+            var territoryDifferenceGeometries = new Dictionary<string, (Geometry Gained, Geometry Lost)>(StringComparer.Ordinal);
             var gainedAreaKm2Total = 0.0;
             var lostAreaKm2Total = 0.0;
+            double territoryDifferenceMilliseconds = 0;
             var territoryIndex = 0;
             foreach (var code in masks.Keys.OrderBy(code => code, StringComparer.Ordinal))
             {
@@ -2932,16 +2938,25 @@ static partial class VoronoiLab
                 rebuilt[code] = result;
                 var sourceMask = masks[code];
                 var equal = result.EqualsTopologically(sourceMask);
-                var gained = equal ? 0 : GeometryAreaKm2(CandidateDifference(result, sourceMask));
-                var lost = equal ? 0 : GeometryAreaKm2(CandidateDifference(sourceMask, result));
+                var differenceTimer = Stopwatch.StartNew();
+                var gainedGeometry = equal ? GeometryFactory.CreatePolygon() : CandidateDifference(result, sourceMask);
+                var lostGeometry = equal ? GeometryFactory.CreatePolygon() : CandidateDifference(sourceMask, result);
+                var gained = GeometryAreaKm2(gainedGeometry);
+                var lost = GeometryAreaKm2(lostGeometry);
+                territoryDifferenceMilliseconds += differenceTimer.Elapsed.TotalMilliseconds;
+                territoryDifferenceGeometries[code] = (
+                    gained > 0.000001 ? gainedGeometry : GeometryFactory.CreatePolygon(),
+                    lost > 0.000001 ? lostGeometry : GeometryFactory.CreatePolygon());
                 gainedAreaKm2Total += gained;
                 lostAreaKm2Total += lost;
+                var sourceAreaKm2 = GeometryAreaKm2(sourceMask);
+                var rebuiltAreaKm2 = GeometryAreaKm2(result);
                 perTerritory.Add(new
                 {
                     territoryCode = code, ownerCodes = owners[code],
-                    sourceAreaKm2 = GeometryAreaKm2(sourceMask), rebuiltAreaKm2 = GeometryAreaKm2(result),
+                    sourceAreaKm2, rebuiltAreaKm2,
                     gainedAreaKm2 = gained, lostAreaKm2 = lost,
-                    netAreaDeltaKm2 = GeometryAreaKm2(result) - GeometryAreaKm2(sourceMask),
+                    netAreaDeltaKm2 = rebuiltAreaKm2 - sourceAreaKm2,
                     sourceComponents = PolygonParts(sourceMask), rebuiltComponents = PolygonParts(result),
                     sourceInteriorRings = InteriorRings(sourceMask), rebuiltInteriorRings = InteriorRings(result),
                     valid = !result.IsEmpty && result.IsValid, topologicallyEqual = equal
@@ -2955,6 +2970,9 @@ static partial class VoronoiLab
                 missingTerritories = rebuilt.Where(item => item.Value.IsEmpty).Select(item => item.Key).ToArray(),
                 invalidTerritories = rebuilt.Where(item => !item.Value.IsEmpty && !item.Value.IsValid)
                     .Select(item => item.Key).ToArray(),
+                differenceOverlayMilliseconds = territoryDifferenceMilliseconds,
+                retainedDifferenceGeometryCount = territoryDifferenceGeometries.Values.Count(item =>
+                    !item.Gained.IsEmpty || !item.Lost.IsEmpty),
                 validationMilliseconds
             });
             stage = "world-coverage-and-adjacency-validation";
@@ -3022,6 +3040,7 @@ static partial class VoronoiLab
                         phase13SourceOverlapGeometries,
                         phase13RebuiltOverlapGeometries,
                         perTerritory.ToArray(),
+                        territoryDifferenceGeometries,
                         coastlineDifferenceKm,
                         candidateOutputValidationMilliseconds),
                     phase13ExportTimer);

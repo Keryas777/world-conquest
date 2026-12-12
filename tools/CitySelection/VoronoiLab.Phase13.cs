@@ -38,6 +38,7 @@ static partial class VoronoiLab
         IReadOnlyDictionary<string, Geometry> SourceOverlapGeometries,
         IReadOnlyDictionary<string, Geometry> RebuiltOverlapGeometries,
         object[] TerritoryMetrics,
+        IReadOnlyDictionary<string, (Geometry Gained, Geometry Lost)> TerritoryDifferenceGeometries,
         double CoastlineDifferenceKm,
         long CandidateAdjacencyAndCoastlineValidationMilliseconds);
 
@@ -57,7 +58,7 @@ static partial class VoronoiLab
         object exclusiveTerritoryCorrections,
         object abuMusaCorrection,
         Phase13TopologyContext topologyContext,
-        Stopwatch? phase13TotalTimer)
+        Stopwatch? exportBudgetTimer)
     {
         var total = Stopwatch.StartNew();
         var sourceGraphTimer = Stopwatch.StartNew();
@@ -126,6 +127,9 @@ static partial class VoronoiLab
                 generatedAtUtc = DateTime.UtcNow,
                 elapsedMilliseconds = total.ElapsedMilliseconds,
                 stageElapsedMilliseconds = stageTimer.ElapsedMilliseconds,
+                budgetScope = exportBudgetTimer is null ? "phase13-export-local" : "phase13-export-stage",
+                budgetLimitMilliseconds = (long)TimeSpan.FromMinutes(19).TotalMilliseconds,
+                budgetElapsedMilliseconds = exportBudgetTimer?.ElapsedMilliseconds,
                 processWorkingSetBytes = Process.GetCurrentProcess().WorkingSet64,
                 details
             };
@@ -133,7 +137,7 @@ static partial class VoronoiLab
                 JsonSerializer.Serialize(checkpoint, new JsonSerializerOptions { WriteIndented = true }));
             Console.WriteLine($"Phase 1.3: {stage}; total={total.Elapsed.TotalSeconds:F1}s, phase={stageTimer.Elapsed.TotalSeconds:F1}s, working-set={Process.GetCurrentProcess().WorkingSet64:N0} bytes.");
             stageTimer.Restart();
-            if ((phase13TotalTimer ?? total).Elapsed > TimeSpan.FromMinutes(19))
+            if ((exportBudgetTimer ?? total).Elapsed > TimeSpan.FromMinutes(19))
                 throw new TimeoutException($"Phase 1.3 diagnostic budget reached before {stage}; checkpoint saved at {checkpointPath}.");
         }
 
@@ -304,7 +308,7 @@ static partial class VoronoiLab
                         inventoryElapsedMilliseconds = timer.ElapsedMilliseconds,
                         processWorkingSetBytes = Process.GetCurrentProcess().WorkingSet64
                     }));
-                    if ((phase13TotalTimer ?? total).Elapsed > TimeSpan.FromMinutes(19))
+                    if ((exportBudgetTimer ?? total).Elapsed > TimeSpan.FromMinutes(19))
                         throw new TimeoutException($"Phase 1.3 diagnostic budget reached during {label} city inventory; checkpoint saved at {checkpointPath}.");
                 }
             }
@@ -881,10 +885,9 @@ static partial class VoronoiLab
             var methodBMetric = methodBTerritoryMetrics[code];
             var methodBGainedArea = Convert.ToDouble(methodBMetric.GetType().GetProperty("gainedAreaKm2")!.GetValue(methodBMetric), CultureInfo.InvariantCulture);
             var methodBLostArea = Convert.ToDouble(methodBMetric.GetType().GetProperty("lostAreaKm2")!.GetValue(methodBMetric), CultureInfo.InvariantCulture);
-            var methodBGained = methodBGainedArea > 0.000001
-                ? SafeDifference(rebuiltTerritories[code], corrected) : GeometryFactory.CreatePolygon();
-            var methodBLost = methodBLostArea > 0.000001
-                ? SafeDifference(corrected, rebuiltTerritories[code]) : GeometryFactory.CreatePolygon();
+            var methodBDifference = topologyContext.TerritoryDifferenceGeometries[code];
+            var methodBGained = methodBDifference.Gained;
+            var methodBLost = methodBDifference.Lost;
             if (methodBGainedArea > 0.000001)
                 territoryFeatures.Add(Feature("surface-gained", methodBGained,
                     new Dictionary<string, object?> { ["territoryCode"] = code, ["areaKm2"] = methodBGainedArea, ["comparison"] = "method-b-minus-mask" }));
@@ -905,6 +908,9 @@ static partial class VoronoiLab
         await SaveCheckpoint("mask-difference-visualization-complete", new
         {
             territoryCount = maskCorrectionRows.Count,
+            methodBDifferenceGeometryCacheEntries = topologyContext.TerritoryDifferenceGeometries.Count,
+            methodBDifferenceGeometriesRendered = topologyContext.TerritoryDifferenceGeometries.Values.Count(item =>
+                !item.Gained.IsEmpty || !item.Lost.IsEmpty),
             elapsedMilliseconds = maskCorrectionTimer.ElapsedMilliseconds
         });
         var territoryGeoJson = JsonSerializer.Serialize(new
@@ -1369,7 +1375,7 @@ static partial class VoronoiLab
                     stageElapsedMilliseconds = sourceOutsideTimer.ElapsedMilliseconds,
                     processWorkingSetBytes = Process.GetCurrentProcess().WorkingSet64
                 }));
-                if ((phase13TotalTimer ?? total).Elapsed > TimeSpan.FromMinutes(19))
+                if ((exportBudgetTimer ?? total).Elapsed > TimeSpan.FromMinutes(19))
                     throw new TimeoutException($"Phase 1.3 diagnostic budget reached during published-cell component audit; checkpoint saved at {checkpointPath}.");
             }
             var cellId = cell.GetProperty("id").GetInt64();
@@ -1620,6 +1626,14 @@ static partial class VoronoiLab
                 lostAreaKm2 = topologyContext.TerritoryMetrics.Sum(row =>
                     Convert.ToDouble(row.GetType().GetProperty("lostAreaKm2")!.GetValue(row), CultureInfo.InvariantCulture)),
                 territories = topologyContext.TerritoryMetrics,
+                surfaceDifferenceGeometryProvenance = new
+                {
+                    computedBy = "Method B CandidateDifference against the same corrected mask and rebuilt territory",
+                    sourceVariant = variant,
+                    territoryCacheEntries = topologyContext.TerritoryDifferenceGeometries.Count,
+                    reusedByViewerWithoutRecomputation = true,
+                    renderedGeometryAreaThresholdKm2 = 0.000001
+                },
                 lostAdjacencies = lostTerritoryAdjacencies,
                 addedAdjacencies = addedTerritoryAdjacencies,
                 exactMaskAdjacencyCount = territorialAdjacencies.Count,

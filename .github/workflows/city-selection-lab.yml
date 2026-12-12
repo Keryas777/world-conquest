@@ -159,7 +159,7 @@ jobs:
           WORLD_CONQUEST_BRANCH_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: dotnet run --project tools/CitySelection/CitySelection.csproj --configuration Release -- --world-conquest-phase13-qualification-only
       - name: Run targeted Douala serialization diagnostic
-        if: steps.scope.outputs.global_only == 'true' && steps.scope.outputs.viewer_only != 'true' && steps.scope.outputs.source_network_only == 'true' && steps.scope.outputs.douala_serialization_only == 'true'
+        if: steps.scope.outputs.global_only == 'true' && steps.scope.outputs.viewer_only != 'true' && steps.scope.outputs.source_network_only == 'true' && steps.scope.outputs.douala_serialization_only == 'true' && steps.scope.outputs.phase13_qualification_only != 'true'
         timeout-minutes: 2
         run: dotnet run --project tools/CitySelection/CitySelection.csproj --configuration Release -- --douala-serialization-diagnostic-only
       - name: Run targeted exclusive-mask adjacency delta audit
@@ -214,7 +214,7 @@ jobs:
             node tools/CitySelection/package-global-frontier-standalone.cjs data/generated/global-frontier-preview
           fi
       - name: Test global viewer on Playwright WebKit mobile
-        if: success() && github.event_name == 'pull_request' && steps.scope.outputs.global_only == 'true' && (steps.scope.outputs.viewer_only == 'true' || steps.scope.outputs.source_network_only != 'true' || steps.scope.outputs.phase13_qualification_only == 'true') && hashFiles('data/generated/city-selection/global-frontier-inspection-manifest.json') != ''
+        if: success() && github.event_name == 'pull_request' && steps.scope.outputs.global_only == 'true' && (steps.scope.outputs.viewer_only == 'true' || steps.scope.outputs.source_network_only != 'true' || steps.scope.outputs.phase13_qualification_only == 'true') && (hashFiles('data/generated/city-selection/global-frontier-inspection-manifest.json') != '' || hashFiles('data/generated/global-frontier-preview/global-frontier-inspection-manifest.json') != '')
         run: |
           npm install --prefix /tmp/wc-playwright playwright
           /tmp/wc-playwright/node_modules/.bin/playwright install --with-deps webkit
