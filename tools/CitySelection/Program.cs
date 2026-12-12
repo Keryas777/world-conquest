@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.IO.Compression;
+using System.Text.Json;
 
 record City(long Id, string Name, string Country, double Lat, double Lon, long Population);
 record CountryConfig(string Code, string Name, int Quota);
@@ -135,6 +136,23 @@ static class Program
             VoronoiLab.RunSerializationSelfTests();
             await VoronoiLab.RunTerritorySourceProvenanceAuditAsync(
                 outDir, phase13Qualification: true);
+
+            var inspectionManifestPath = Path.Combine(outDir, "global-frontier-inspection-manifest.json");
+            var inputManifestPath = Path.Combine(outDir, "global-frontier-phase13-input-manifest.json");
+            var provenancePath = Path.Combine(outDir, "global-frontier-territory-source-provenance.json");
+            if (!File.Exists(inspectionManifestPath) || !File.Exists(inputManifestPath) || !File.Exists(provenancePath))
+                throw new InvalidOperationException("Phase 1.3 qualification ended without all completion manifests.");
+
+            using var inputManifest = JsonDocument.Parse(await File.ReadAllTextAsync(inputManifestPath));
+            var inputRoot = inputManifest.RootElement;
+            if (!inputRoot.TryGetProperty("status", out var inputStatus) || inputStatus.GetString() != "complete" ||
+                !inputRoot.TryGetProperty("stage", out var inputStage) || inputStage.GetString() != "viewer-data-complete")
+                throw new InvalidOperationException("Phase 1.3 input manifest is partial; the qualification cannot be reported as successful.");
+
+            using var provenance = JsonDocument.Parse(await File.ReadAllTextAsync(provenancePath));
+            if (!provenance.RootElement.TryGetProperty("canonicalCandidateNetworkReconstruction", out var candidate) ||
+                !candidate.TryGetProperty("status", out var candidateStatus) || candidateStatus.GetString() != "completed")
+                throw new InvalidOperationException("Method B did not complete its geographic qualification report.");
             return;
         }
 

@@ -2458,6 +2458,7 @@ static partial class VoronoiLab
         var total = Stopwatch.StartNew();
         var outputPath = Path.Combine(outDir, "global-frontier-territory-source-provenance.json");
         var stage = "candidate-mask-validation";
+        Stopwatch? phase13ExportTimer = null;
         var candidateVariantName = candidateVariant?.GetType().GetProperty("variant")?.GetValue(candidateVariant) as string
             ?? "no-POSTAL-plus-Crimea-exclusive-from-RU";
         Directory.CreateDirectory(outDir);
@@ -2484,7 +2485,10 @@ static partial class VoronoiLab
                 JsonSerializer.Serialize(snapshot, new JsonSerializerOptions { WriteIndented = true }));
             File.Move(temporaryPath, outputPath, overwrite: true);
             Console.WriteLine($"Candidate B checkpoint: {checkpointStage}, elapsed={total.Elapsed.TotalSeconds:F1}s.");
-            if (phase13TotalTimer is not null && phase13TotalTimer.Elapsed > TimeSpan.FromMinutes(19))
+            var budgetTimer = phase13Context is not null && phase13ExportTimer is not null
+                ? phase13ExportTimer
+                : phase13TotalTimer;
+            if (budgetTimer is not null && budgetTimer.Elapsed > TimeSpan.FromMinutes(19))
                 throw new TimeoutException($"Phase 1.3 time budget reached during candidate B {checkpointStage}; provenance checkpoint saved.");
         }
 
@@ -2988,6 +2992,7 @@ static partial class VoronoiLab
             if (phase13Context is not null)
             {
                 stage = "phase13-cell-regeneration-and-viewer-export";
+                phase13ExportTimer = Stopwatch.StartNew();
                 await SaveCheckpoint("phase13-cell-regeneration-and-viewer-export-started", new
                 {
                     sourceCellCount = cities.Count,
@@ -3019,7 +3024,7 @@ static partial class VoronoiLab
                         perTerritory.ToArray(),
                         coastlineDifferenceKm,
                         candidateOutputValidationMilliseconds),
-                    phase13TotalTimer);
+                    phase13ExportTimer);
             }
             var resultSummary = new
             {
