@@ -1005,7 +1005,7 @@ static partial class VoronoiLab
             {
                 var properties = feature.GetProperty("properties");
                 var codes = ReadTerritoryCodes(properties, wanted).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-                if (legacyCodes.Length == 0) continue;
+                if (codes.Length == 0) continue;
 
                 var geometry = ParseGeoJsonGeometry(feature.GetProperty("geometry"));
                 if (geometry is null || geometry.IsEmpty) continue;
@@ -1275,7 +1275,7 @@ static partial class VoronoiLab
                         (subunit?.Contains("Tunb", StringComparison.OrdinalIgnoreCase) ?? false))
                     {
                         islandGeometry ??= ParseGeoJsonGeometry(feature.GetProperty("geometry"));
-                        var envelope = islandGeometry?.EnvelopeInternal;
+                        var featureEnvelope = islandGeometry?.EnvelopeInternal;
                         regionalIslandFeatureAudit.Add(new
                         {
                             source = fileName,
@@ -1289,7 +1289,7 @@ static partial class VoronoiLab
                             breakName = brName,
                             regionalAuditWindow = "53–57°E, 24–28°N; also include features explicitly named Abu Musa or Tunb",
                             scaleRank = properties.TryGetProperty("scalerank", out var scale) ? scale.GetInt32() : (int?)null,
-                            bounds = envelope is null ? null : new[] { envelope.MinX, envelope.MinY, envelope.MaxX, envelope.MaxY },
+                            bounds = featureEnvelope is null ? null : new[] { featureEnvelope.MinX, featureEnvelope.MinY, featureEnvelope.MaxX, featureEnvelope.MaxY },
                             areaKm2 = islandGeometry is null ? (double?)null : GeometryAreaKm2(islandGeometry)
                         });
                     }
@@ -1469,6 +1469,12 @@ static partial class VoronoiLab
                 var result = left.Buffer(0).Difference(right.Buffer(0));
                 return result.IsValid ? result : result.Buffer(0);
             }
+        }
+
+        Geometry Intersection(Geometry left, Geometry right)
+        {
+            try { return left.Intersection(right); }
+            catch { return left.Buffer(0).Intersection(right.Buffer(0)); }
         }
 
         Dictionary<string, Geometry> BuildMasks(

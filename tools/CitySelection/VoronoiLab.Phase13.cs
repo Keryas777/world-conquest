@@ -1174,8 +1174,8 @@ static partial class VoronoiLab
         var doualaId = 2232593L;
         var doualaCell = phaseCells.SingleOrDefault(item => item.City.Id == doualaId);
         var doualaCity = cityById.GetValueOrDefault(doualaId);
-        var sourceDoualaNeighbors = sourceEdgeSet.Where(pair => pair.A == doualaId || pair.B == doualaId)
-            .Select(pair => pair.A == doualaId ? pair.B : pair.A).OrderBy(id => id).ToArray();
+        var sourceDoualaNeighbors = sourceEdgeSet.Where(pair => pair.Item1 == doualaId || pair.Item2 == doualaId)
+            .Select(pair => pair.Item1 == doualaId ? pair.Item2 : pair.Item1).OrderBy(id => id).ToArray();
         var generatedDoualaNeighbors = reconstructedAdjacencyPairs.Where(pair => pair.A == doualaId || pair.B == doualaId)
             .Select(pair => pair.A == doualaId ? pair.B : pair.A).OrderBy(id => id).ToArray();
         var doualaValidation = new
@@ -1282,7 +1282,7 @@ static partial class VoronoiLab
                 emptyCellIds = serializedEmptyIds,
                 invalidCellCountAfterSerialization = serializedInvalidIds.Count,
                 invalidCellIds = serializedInvalidIds,
-                originalInvalidCellIds,
+                originalInvalidCellIds = originalInvalidCells,
                 serializedComponentLossCount,
                 serializedComponentGainCount = serializationComponentChanges.Sum(item =>
                     (int)item.GetType().GetProperty("componentsAdded")!.GetValue(item)!),
@@ -1326,7 +1326,7 @@ static partial class VoronoiLab
                 cellAdjacencyIntersectionExceptionCount,
                 cellAdjacencyIntersectionExceptionSamples,
                 sourceAdjacencyCount = sourceExactEdgeSet.Count,
-                sourceEdges = sourceExactEdgeSet.Select(pair => new { a = pair.A, b = pair.B }).ToArray(),
+                sourceEdges = sourceExactEdgeSet.Select(pair => new { a = pair.Item1, b = pair.Item2 }).ToArray(),
                 exactReconstructedCellAdjacencyCount = exactCellEdgeSet.Count,
                 toleranceOnlyReconstructedCellAdjacencyCount = toleranceCellEdgeSet.Count,
                 reconstructedAdjacencyCount = reconstructedAdjacencyPairs.Count,
