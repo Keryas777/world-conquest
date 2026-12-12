@@ -71,6 +71,8 @@ async function main() {
     const diagnostics = JSON.parse(fs.readFileSync(path.join(root, 'global-frontier-inspection-diagnostics.geojson'), 'utf8'));
     assert.equal(graph.cells.length, 9895, 'Published graph should contain all 9,895 cities');
     assert.equal(manifest.experimentalCellGraph.actualCells, 9895, 'C# regeneration should account for all 9,895 cities');
+    assert.equal(manifest.geometryCoordinateDecimals, 9, 'Phase 1.3 GeoJSON should preserve geometry precision through serialization');
+    assert.equal(inputManifest.geometryCoordinateDecimals, 9, 'Input manifest should pin the Phase 1.3 coordinate precision');
     assert.equal(manifest.territoryReconstruction.reconstructedTerritories, 243, 'C# method B should reconstruct all territories');
     assert.equal(manifest.experimentalCellGraph.actualTerritories, 243, 'Experimental graph should preserve all territories');
     assert.equal(inputManifest.calculationVersion, 'method-b-phase13-v3', 'Viewer data must use the resumable single-pass coverage export pipeline');
@@ -78,6 +80,7 @@ async function main() {
     assert.equal(cellCoverage.metadata.stage, 'per-territory-cell-coverage-complete');
     assert.equal(cellCoverage.metadata.variant, manifest.variant, 'Coverage checkpoint must match the qualification variant');
     assert.equal(cellCoverage.metadata.sourceGraphSha256, manifest.sourceGraphSha256, 'Coverage checkpoint must match the source graph');
+    assert.equal(cellCoverage.metadata.geometryCoordinateDecimals, 9, 'Coverage geometries should preserve Phase 1.3 coordinate precision');
     assert.equal(cellCoverage.metadata.territoryMetrics.length, 243, 'Coverage checkpoint must retain metrics for all territories');
     assert.equal(cellCoverage.features.length, cellCoverage.metadata.differenceGeometryCount,
       'Per-territory difference geometries must be persisted exactly once in their dedicated GeoJSON');
@@ -103,6 +106,7 @@ async function main() {
     assert.equal(worldCoverage.metadata.calculationVersion, inputManifest.calculationVersion,
       'World coverage must identify the same calculation version as the input manifest');
     assert.equal(worldCoverage.metadata.sourceGraphSha256, manifest.sourceGraphSha256, 'World coverage must match the source graph');
+    assert.equal(worldCoverage.metadata.geometryCoordinateDecimals, 9, 'World coverage should preserve Phase 1.3 coordinate precision');
     assert.equal(worldCoverage.metadata.method, manifest.territoryCellCoverage.globalDifferenceMethod,
       'Inspection manifest and persisted global coverage result must identify the same method');
     assert.equal(worldCoverage.metadata.gainedAreaKm2, manifest.territoryCellCoverage.globalGainedAreaKm2);

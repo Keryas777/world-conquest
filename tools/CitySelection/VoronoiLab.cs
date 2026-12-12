@@ -687,11 +687,11 @@ static partial class VoronoiLab
         return GeometryFactory.CreatePolygon(coords.ToArray());
     }
 
-    static object? GeometryToGeoJson(Geometry geometry)
+    static object? GeometryToGeoJson(Geometry geometry, int coordinateDecimals = 5)
     {
         if (geometry.IsEmpty) return null;
 
-        var prepared = PrepareGeoJsonGeometry(geometry);
+        var prepared = PrepareGeoJsonGeometry(geometry, coordinateDecimals);
         var polygons = new List<Polygon>();
         CollectPolygonParts(prepared, polygons);
         if (polygons.Count == 0) return null;
@@ -717,7 +717,7 @@ static partial class VoronoiLab
         };
     }
 
-    private static Geometry PrepareGeoJsonGeometry(Geometry geometry)
+    private static Geometry PrepareGeoJsonGeometry(Geometry geometry, int coordinateDecimals = 5)
     {
         var sourcePolygons = new List<Polygon>();
         CollectPolygonParts(geometry, sourcePolygons);
@@ -737,7 +737,7 @@ static partial class VoronoiLab
         LinearRing RoundRing(LinearRing ring)
         {
             var coordinates = ring.Coordinates
-                .Select(point => new Coordinate(Math.Round(point.X, 5), Math.Round(point.Y, 5)))
+                .Select(point => new Coordinate(Math.Round(point.X, coordinateDecimals), Math.Round(point.Y, coordinateDecimals)))
                 .ToArray();
             return GeometryFactory.CreateLinearRing(coordinates);
         }

@@ -68,7 +68,8 @@ static partial class VoronoiLab
         string graphSha256 = "";
         var branchSha = Environment.GetEnvironmentVariable("WORLD_CONQUEST_BRANCH_SHA") ??
             Environment.GetEnvironmentVariable("GITHUB_SHA") ?? "local-unpinned";
-        const string calculationVersion = "method-b-phase13-v3";
+        const string calculationVersion = "method-b-phase13-v4";
+        const int phase13GeoJsonCoordinateDecimals = 9;
         void AtomicWrite(string path, string contents)
         {
             var temporaryPath = path + ".tmp";
@@ -107,6 +108,7 @@ static partial class VoronoiLab
                     ? "complete" : "partial",
                 stage = completedStage,
                 calculationVersion,
+                geometryCoordinateDecimals = phase13GeoJsonCoordinateDecimals,
                 branchSha,
                 variant,
                 sourceGraphSha256 = graphSha256,
@@ -437,7 +439,7 @@ static partial class VoronoiLab
             catch { clipped = raw.Buffer(0).Intersection(masks[code].Buffer(0)); }
             if (!clipped.IsValid) clipped = clipped.Buffer(0);
 
-            var preparedGeometry = GeometryToGeoJson(clipped);
+            var preparedGeometry = GeometryToGeoJson(clipped, phase13GeoJsonCoordinateDecimals);
             if (preparedGeometry is null)
             {
                 serializedEmptyIds.Add(city.Id);
@@ -738,7 +740,7 @@ static partial class VoronoiLab
                         severity = item.AreaKm2 >= 10000 ? "critical" : item.AreaKm2 >= 100 ? "high" : item.AreaKm2 >= 1 ? "medium" : "low",
                         layer = item.Layer
                     },
-                    geometry = GeometryToGeoJson(item.Geometry)
+                    geometry = GeometryToGeoJson(item.Geometry, phase13GeoJsonCoordinateDecimals)
                 };
                 var featureJson = JsonSerializer.Serialize(feature, coverageFeatureOptions);
                 var digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(featureJson))).ToLowerInvariant();
@@ -809,6 +811,7 @@ static partial class VoronoiLab
             branchSha,
             resumedFromBranchSha,
             calculationVersion,
+            geometryCoordinateDecimals = phase13GeoJsonCoordinateDecimals,
             variant,
             sourceGraphSha256 = graphSha256,
             sourceHashes,
@@ -1019,6 +1022,7 @@ static partial class VoronoiLab
             generatedAtUtc = DateTime.UtcNow,
             variant,
             sourceGraphSha256 = graphSha256,
+            geometryCoordinateDecimals = phase13GeoJsonCoordinateDecimals,
             cells = experimentalCellPayload,
             edges = reconstructedAdjacencyPairs.OrderBy(pair => pair.A).ThenBy(pair => pair.B).Select(pair =>
             {
@@ -1053,7 +1057,7 @@ static partial class VoronoiLab
         {
             if (geometry.IsEmpty) return null;
             if (geometry is Polygon || geometry is MultiPolygon)
-                return GeometryToGeoJson(geometry);
+                return GeometryToGeoJson(geometry, phase13GeoJsonCoordinateDecimals);
             var lines = new List<LineString>();
             void CollectLines(Geometry item)
             {
@@ -1861,14 +1865,14 @@ static partial class VoronoiLab
             {
                 type = "Feature",
                 properties = new { areaKm2 = worldCoverageGainKm2, category = "world-cell-coverage", layer = "world-cell-coverage-gained" },
-                geometry = GeometryToGeoJson(maskWorldGain)
+                geometry = GeometryToGeoJson(maskWorldGain, phase13GeoJsonCoordinateDecimals)
             });
         if (!usedTerritoryPartitionedDifference && !maskWorldLoss.IsEmpty && worldCoverageLossKm2 > 0)
             worldCoverageFeatures.Add(new
             {
                 type = "Feature",
                 properties = new { areaKm2 = worldCoverageLossKm2, category = "world-cell-coverage", layer = "world-cell-coverage-lost" },
-                geometry = GeometryToGeoJson(maskWorldLoss)
+                geometry = GeometryToGeoJson(maskWorldLoss, phase13GeoJsonCoordinateDecimals)
             });
         await AtomicWriteAsync(worldCoveragePath, JsonSerializer.Serialize(new
         {
@@ -1881,6 +1885,7 @@ static partial class VoronoiLab
                 generatedAtUtc = DateTime.UtcNow,
                 branchSha,
                 calculationVersion,
+                geometryCoordinateDecimals = phase13GeoJsonCoordinateDecimals,
                 variant,
                 sourceGraphSha256 = graphSha256,
                 sourceHashes,
@@ -2019,6 +2024,8 @@ static partial class VoronoiLab
                 Environment.GetEnvironmentVariable("GITHUB_SHA") ?? "local-unpinned",
             variant,
             sourceGraphSha256 = graphSha256,
+            calculationVersion,
+            geometryCoordinateDecimals = phase13GeoJsonCoordinateDecimals,
             sourceHashes,
             inputManifestFile = Path.GetFileName(inputManifestPath),
             inputManifestSha256 = ComputeFileSha256(inputManifestPath),
