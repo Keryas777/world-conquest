@@ -2277,18 +2277,14 @@ static class VoronoiLab
                     return (string)type.GetProperty("a")!.GetValue(item)! + "-" +
                         (string)type.GetProperty("b")!.GetValue(item)!;
                 }).ToList();
-            var sourceAdjacencies = candidateVariant is null
-                ? ExactAdjacencyKeys(masks)
-                : (IEnumerable<string>)candidateVariant.GetType()
-                    .GetProperty("exactAdjacencies")!.GetValue(candidateVariant)!;
-            var sourceOverlaps = candidateVariant is null
-                ? PositiveAreaOverlaps(masks)
-                : (IEnumerable<object>)candidateVariant.GetType()
-                    .GetProperty("overlaps")!.GetValue(candidateVariant)!;
-            var sourceToleranceOnlyAdjacencies = candidateVariant is null
-                ? ToleranceOnlyAdjacencyKeys(masks, sourceAdjacencies)
-                : (IEnumerable<string>)candidateVariant.GetType()
-                    .GetProperty("toleranceOnlyAdjacencies")!.GetValue(candidateVariant)!;
+            var candidateVariantType = candidateVariant?.GetType();
+            var precomputedAdjacencies = candidateVariantType?.GetProperty("exactAdjacencies")?.GetValue(candidateVariant) as IEnumerable<string>;
+            var sourceAdjacencies = precomputedAdjacencies ?? ExactAdjacencyKeys(masks);
+            var precomputedOverlaps = candidateVariantType?.GetProperty("overlaps")?.GetValue(candidateVariant) as IEnumerable<object>;
+            var sourceOverlaps = precomputedOverlaps ?? PositiveAreaOverlaps(masks);
+            var precomputedToleranceAdjacencies = candidateVariantType?.GetProperty("toleranceOnlyAdjacencies")?.GetValue(candidateVariant) as IEnumerable<string>;
+            var sourceToleranceOnlyAdjacencies = precomputedToleranceAdjacencies ??
+                ToleranceOnlyAdjacencyKeys(masks, sourceAdjacencies);
             var sourceOverlapCount = sourceOverlaps.Count();
             var sourceTopologyMilliseconds = sourceTopology.ElapsedMilliseconds;
             Console.WriteLine($"Candidate B {auditLabel}: source topology completed in " +
