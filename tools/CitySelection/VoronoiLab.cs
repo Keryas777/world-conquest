@@ -1968,7 +1968,7 @@ static class VoronoiLab
                     baseUncoveredCitySeedCount = baseCandidateUncoveredSeedIds.Length,
                     correctedUncoveredCitySeedCount = activeCandidateUncoveredSeedIds.Length,
                     addedUncoveredCitySeedCount = addedUncoveredSeedIds.Length,
-                    addedUncoveredCitySeedIds,
+                    addedUncoveredCitySeedIds = addedUncoveredSeedIds,
                     resolvedUncoveredCitySeedCount = resolvedUncoveredSeedIds.Length,
                     passedNewCitySeedCoverageGate = addedUncoveredSeedIds.Length == 0
                 }
@@ -2027,9 +2027,9 @@ static class VoronoiLab
                     baseUncoveredCitySeedCount = baseCandidateUncoveredSeedIds.Length,
                     correctedUncoveredCitySeedCount = activeCandidateUncoveredSeedIds.Length,
                     addedUncoveredCitySeedCount = addedUncoveredSeedIds.Length,
-                    addedUncoveredCitySeedIds,
+                    addedUncoveredCitySeedIds = addedUncoveredSeedIds,
                     resolvedUncoveredCitySeedCount = resolvedUncoveredSeedIds.Length,
-                    resolvedUncoveredCitySeedIds,
+                    resolvedUncoveredCitySeedIds = resolvedUncoveredSeedIds,
                     passedNewCitySeedCoverageGate = addedUncoveredSeedIds.Length == 0
                 }
                 : null,
