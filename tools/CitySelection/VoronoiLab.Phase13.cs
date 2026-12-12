@@ -539,7 +539,10 @@ static partial class VoronoiLab
         var cellTerritoryCoverageTimer = Stopwatch.StartNew();
         await SaveCheckpoint("per-territory-cell-coverage-started", new { territoryCount = masks.Count });
         var perTerritoryCellCoverage = new List<object>();
+        var perTerritoryCellCoverageDifferences = new List<(string TerritoryCode, string Layer, Geometry Geometry, double AreaKm2)>();
         var perTerritoryCellUnions = new Dictionary<string, Geometry>(StringComparer.OrdinalIgnoreCase);
+        var perTerritoryCellGainedAreaKm2 = 0.0;
+        var perTerritoryCellLostAreaKm2 = 0.0;
         foreach (var code in masks.Keys.OrderBy(code => code, StringComparer.Ordinal))
         {
             var items = phaseCells.Where(item => string.Equals(item.TerritoryCode, code, StringComparison.OrdinalIgnoreCase))
@@ -552,6 +555,12 @@ static partial class VoronoiLab
             var lost = SafeDifference(mask, union);
             var gainedAreaKm2 = GeometryAreaKm2(gained);
             var lostAreaKm2 = GeometryAreaKm2(lost);
+            perTerritoryCellGainedAreaKm2 += gainedAreaKm2;
+            perTerritoryCellLostAreaKm2 += lostAreaKm2;
+            if (!gained.IsEmpty && gainedAreaKm2 > 0)
+                perTerritoryCellCoverageDifferences.Add((code, "cell-coverage-gained", gained, gainedAreaKm2));
+            if (!lost.IsEmpty && lostAreaKm2 > 0)
+                perTerritoryCellCoverageDifferences.Add((code, "cell-coverage-lost", lost, lostAreaKm2));
             perTerritoryCellCoverage.Add(new
             {
                 territoryCode = code,
@@ -574,7 +583,66 @@ static partial class VoronoiLab
         await SaveCheckpoint("per-territory-cell-coverage-complete", new
         {
             territoryCount = perTerritoryCellCoverage.Count,
+            gainedAreaKm2 = perTerritoryCellGainedAreaKm2,
+            lostAreaKm2 = perTerritoryCellLostAreaKm2,
+            differenceGeometryCount = perTerritoryCellCoverageDifferences.Count,
             elapsedMilliseconds = cellTerritoryCoverageTimer.ElapsedMilliseconds
+        });
+        var cellCoveragePath = Path.Combine(outDir, "global-frontier-inspection-cell-coverage.geojson");
+        await SaveCheckpoint("cell-coverage-geojson-export-started", new
+        {
+            territoryCount = perTerritoryCellCoverage.Count,
+            differenceGeometryCount = perTerritoryCellCoverageDifferences.Count
+        });
+        var cellCoverageFeatures = perTerritoryCellCoverageDifferences.Select(item => new
+        {
+            type = "Feature",
+            properties = new
+            {
+                territoryCode = item.TerritoryCode,
+                areaKm2 = item.AreaKm2,
+                comparison = item.Layer == "cell-coverage-gained"
+                    ? "regenerated-cell-union-minus-experimental-mask"
+                    : "experimental-mask-minus-regenerated-cell-union",
+                category = item.Layer,
+                severity = item.AreaKm2 >= 10000 ? "critical" : item.AreaKm2 >= 100 ? "high" : item.AreaKm2 >= 1 ? "medium" : "low",
+                layer = item.Layer
+            },
+            geometry = GeometryToGeoJson(item.Geometry)
+        }).ToArray();
+        await AtomicWriteAsync(cellCoveragePath, JsonSerializer.Serialize(new
+        {
+            type = "FeatureCollection",
+            metadata = new
+            {
+                schema = "world-conquest.phase13-cell-coverage.v1",
+                status = "stage-complete",
+                stage = "per-territory-cell-coverage-complete",
+                generatedAtUtc = DateTime.UtcNow,
+                branchSha = Environment.GetEnvironmentVariable("WORLD_CONQUEST_BRANCH_SHA") ??
+                    Environment.GetEnvironmentVariable("GITHUB_SHA") ?? "local-unpinned",
+                variant,
+                sourceGraphSha256 = graphSha256,
+                sourceMaskPositiveAreaOverlapPairCount = topologyContext.SourceOverlapGeometries.Count,
+                territoryCount = perTerritoryCellCoverage.Count,
+                gainedAreaKm2 = perTerritoryCellGainedAreaKm2,
+                lostAreaKm2 = perTerritoryCellLostAreaKm2,
+                differenceGeometryCount = cellCoverageFeatures.Length,
+                elapsedMilliseconds = cellTerritoryCoverageTimer.ElapsedMilliseconds,
+                territoryMetrics = perTerritoryCellCoverage
+            },
+            features = cellCoverageFeatures
+        }, new JsonSerializerOptions { WriteIndented = false }));
+        await WriteInputManifestAsync("per-territory-cell-coverage-complete",
+            graphPath, outsideCitiesPath, outsideCitiesBeforePath, experimentalGraphPath, cellCoveragePath);
+        await SaveCheckpoint("per-territory-cell-coverage-persisted", new
+        {
+            file = Path.GetFileName(cellCoveragePath),
+            bytes = new FileInfo(cellCoveragePath).Length,
+            sha256 = ComputeFileSha256(cellCoveragePath),
+            territoryCount = perTerritoryCellCoverage.Count,
+            differenceGeometryCount = cellCoverageFeatures.Length,
+            inputManifest = Path.GetFileName(inputManifestPath)
         });
 
         var sameTerritoryCellOverlapPairCount = 0;
@@ -928,7 +996,7 @@ static partial class VoronoiLab
         });
         await AtomicWriteAsync(territoryPath, territoryGeoJson);
         await WriteInputManifestAsync("territory-geometries-complete",
-            graphPath, outsideCitiesPath, outsideCitiesBeforePath, experimentalGraphPath, territoryPath);
+            graphPath, outsideCitiesPath, outsideCitiesBeforePath, experimentalGraphPath, territoryPath, cellCoveragePath);
         await SaveCheckpoint("territory-geojson-write-complete", new
         {
             featureCount = territoryFeatures.Count,
@@ -1280,7 +1348,8 @@ static partial class VoronoiLab
             elapsedMilliseconds = territorialTopologyMilliseconds
         });
         await WriteInputManifestAsync("territory-topology-complete",
-            graphPath, outsideCitiesPath, outsideCitiesBeforePath, experimentalGraphPath, territoryPath, topologyPath);
+            graphPath, outsideCitiesPath, outsideCitiesBeforePath, experimentalGraphPath,
+            territoryPath, topologyPath, cellCoveragePath);
 
         string CsvValue(object? value)
         {
@@ -1329,6 +1398,17 @@ static partial class VoronoiLab
         var phaseCellsById = phaseCells.ToDictionary(item => item.City.Id);
         diagnostics.AddRange(sourceOverlapFeatures);
         diagnostics.AddRange(rebuiltOverlapFeatures);
+        diagnostics.AddRange(perTerritoryCellCoverageDifferences.Select(item => Feature(item.Layer, item.Geometry,
+            new Dictionary<string, object?>
+            {
+                ["territoryCode"] = item.TerritoryCode,
+                ["areaKm2"] = item.AreaKm2,
+                ["comparison"] = item.Layer == "cell-coverage-gained"
+                    ? "regenerated-cell-union-minus-experimental-mask"
+                    : "experimental-mask-minus-regenerated-cell-union",
+                ["category"] = "cell-coverage",
+                ["severity"] = item.AreaKm2 >= 10000 ? "critical" : item.AreaKm2 >= 100 ? "high" : item.AreaKm2 >= 1 ? "medium" : "low"
+            })));
 
         diagnostics.AddRange(overlapDiagnostics.Select(row =>
         {
@@ -1488,16 +1568,183 @@ static partial class VoronoiLab
         await SaveCheckpoint("world-cell-coverage-difference-started", new
         {
             generatedCellUnionAreaKm2 = GeometryAreaKm2(generatedCellUnion),
-            sourceMaskUnionAreaKm2 = GeometryAreaKm2(sourceMaskUnion)
+            sourceMaskUnionAreaKm2 = GeometryAreaKm2(sourceMaskUnion),
+            sourceMaskPositiveAreaOverlapPairCount = topologyContext.SourceOverlapGeometries.Count,
+            territoryGainedAreaKm2 = perTerritoryCellGainedAreaKm2,
+            territoryLostAreaKm2 = perTerritoryCellLostAreaKm2,
+            territoryDifferenceGeometryCount = perTerritoryCellCoverageDifferences.Count
         });
-        var maskWorldGain = SafeDifference(generatedCellUnion, sourceMaskUnion);
-        var maskWorldLoss = SafeDifference(sourceMaskUnion, generatedCellUnion);
+        var cellCoverageDifferenceTimer = Stopwatch.StartNew();
+        Geometry UnionCoverageGeometries(IEnumerable<Geometry> source)
+        {
+            var parts = source.Where(geometry => !geometry.IsEmpty).ToArray();
+            if (parts.Length == 0) return GeometryFactory.CreatePolygon();
+            var union = UnaryUnionOp.Union(parts);
+            return union.IsValid ? union : union.Buffer(0);
+        }
+
+        var territorialGainGeometries = perTerritoryCellCoverageDifferences
+            .Where(item => item.Layer == "cell-coverage-gained").Select(item => item.Geometry).ToArray();
+        var territorialLossGeometries = perTerritoryCellCoverageDifferences
+            .Where(item => item.Layer == "cell-coverage-lost").Select(item => item.Geometry).ToArray();
+        var gainUnionTimer = Stopwatch.StartNew();
+        await SaveCheckpoint("world-cell-coverage-gain-union-started", new
+        {
+            inputGeometryCount = territorialGainGeometries.Length
+        });
+        var territorialGainUnion = UnionCoverageGeometries(territorialGainGeometries);
+        await SaveCheckpoint("world-cell-coverage-gain-union-complete", new
+        {
+            componentCount = CountPolygonParts(territorialGainUnion),
+            areaKm2 = GeometryAreaKm2(territorialGainUnion),
+            elapsedMilliseconds = gainUnionTimer.ElapsedMilliseconds
+        });
+        var lossUnionTimer = Stopwatch.StartNew();
+        await SaveCheckpoint("world-cell-coverage-loss-union-started", new
+        {
+            inputGeometryCount = territorialLossGeometries.Length
+        });
+        var territorialLossUnion = UnionCoverageGeometries(territorialLossGeometries);
+        await SaveCheckpoint("world-cell-coverage-loss-union-complete", new
+        {
+            componentCount = CountPolygonParts(territorialLossUnion),
+            areaKm2 = GeometryAreaKm2(territorialLossUnion),
+            elapsedMilliseconds = lossUnionTimer.ElapsedMilliseconds
+        });
+        var sourceMaskPositiveAreaOverlapPairCount = topologyContext.SourceOverlapGeometries.Count;
+        var usedTerritoryPartitionedDifference = sourceMaskPositiveAreaOverlapPairCount == 0;
+        var worldDifferenceTimer = Stopwatch.StartNew();
+        await SaveCheckpoint("world-cell-coverage-global-difference-started", new
+        {
+            differenceMethod = usedTerritoryPartitionedDifference
+                ? "union-of-per-territory-differences-with-disjoint-mask-partition"
+                : "independent-world-union-difference-fallback",
+            sourceMaskPositiveAreaOverlapPairCount,
+            territoryGainComponentCount = CountPolygonParts(territorialGainUnion),
+            territoryLossComponentCount = CountPolygonParts(territorialLossUnion)
+        });
+        Geometry maskWorldGain;
+        Geometry maskWorldLoss;
+        if (usedTerritoryPartitionedDifference)
+        {
+            // Every serialized cell was intersected with exactly one territory mask.
+            // With disjoint source masks, the global differences can be reconstructed
+            // exactly from the already-computed territorial differences. Subtracting
+            // territorial gains from losses accounts for a cell from one territory
+            // covering a gap in another without a world-scale overlay.
+            maskWorldGain = territorialGainUnion.IsEmpty
+                ? GeometryFactory.CreatePolygon()
+                : SafeDifference(territorialGainUnion, sourceMaskUnion);
+            maskWorldLoss = territorialLossUnion.IsEmpty || territorialGainUnion.IsEmpty
+                ? territorialLossUnion
+                : SafeDifference(territorialLossUnion, territorialGainUnion);
+        }
+        else
+        {
+            // Retain the independent global overlay for any non-exclusive mask variant.
+            maskWorldGain = SafeDifference(generatedCellUnion, sourceMaskUnion);
+            maskWorldLoss = SafeDifference(sourceMaskUnion, generatedCellUnion);
+        }
+        var worldCoverageGainKm2 = GeometryAreaKm2(maskWorldGain);
+        var worldCoverageLossKm2 = GeometryAreaKm2(maskWorldLoss);
+        var worldAreaDifferenceKm2 = GeometryAreaKm2(sourceMaskUnion) - GeometryAreaKm2(generatedCellUnion);
+        var worldAreaIdentityResidualKm2 = Math.Abs(worldAreaDifferenceKm2 - (worldCoverageLossKm2 - worldCoverageGainKm2));
+        if (usedTerritoryPartitionedDifference && worldAreaIdentityResidualKm2 > 0.001)
+            throw new InvalidOperationException($"Territory-partitioned cell coverage differs from the independent world-union area check by {worldAreaIdentityResidualKm2:R} km².");
+        var coverageDifferenceMethod = usedTerritoryPartitionedDifference
+            ? "union-of-per-territory-differences-with-disjoint-mask-partition"
+            : "independent-world-union-difference-fallback";
+        await SaveCheckpoint("world-cell-coverage-global-difference-complete", new
+        {
+            gainedCoverageKm2 = worldCoverageGainKm2,
+            lostCoverageKm2 = worldCoverageLossKm2,
+            areaIdentityResidualKm2 = worldAreaIdentityResidualKm2,
+            elapsedMilliseconds = worldDifferenceTimer.ElapsedMilliseconds
+        });
         await SaveCheckpoint("world-cell-coverage-difference-complete", new
         {
-            gainedCoverageKm2 = GeometryAreaKm2(maskWorldGain),
-            lostCoverageKm2 = GeometryAreaKm2(maskWorldLoss),
-            elapsedMilliseconds = cellUnionTimer.ElapsedMilliseconds
+            gainedCoverageKm2 = worldCoverageGainKm2,
+            lostCoverageKm2 = worldCoverageLossKm2,
+            territoryPartitionedDifference = usedTerritoryPartitionedDifference,
+            differenceMethod = coverageDifferenceMethod,
+            sourceMaskPositiveAreaOverlapPairCount,
+            areaIdentityResidualKm2 = worldAreaIdentityResidualKm2,
+            elapsedMilliseconds = cellCoverageDifferenceTimer.ElapsedMilliseconds
         });
+        var worldCoveragePath = Path.Combine(outDir, "global-frontier-inspection-world-coverage.geojson");
+        var worldCoverageFeatures = new List<object>();
+        await SaveCheckpoint("world-cell-coverage-geojson-export-started", new
+        {
+            gainedCoverageKm2 = worldCoverageGainKm2,
+            lostCoverageKm2 = worldCoverageLossKm2,
+            differenceMethod = coverageDifferenceMethod
+        });
+        if (!maskWorldGain.IsEmpty && worldCoverageGainKm2 > 0)
+            worldCoverageFeatures.Add(new
+            {
+                type = "Feature",
+                properties = new { areaKm2 = worldCoverageGainKm2, category = "world-cell-coverage", layer = "world-cell-coverage-gained" },
+                geometry = GeometryToGeoJson(maskWorldGain)
+            });
+        if (!maskWorldLoss.IsEmpty && worldCoverageLossKm2 > 0)
+            worldCoverageFeatures.Add(new
+            {
+                type = "Feature",
+                properties = new { areaKm2 = worldCoverageLossKm2, category = "world-cell-coverage", layer = "world-cell-coverage-lost" },
+                geometry = GeometryToGeoJson(maskWorldLoss)
+            });
+        await AtomicWriteAsync(worldCoveragePath, JsonSerializer.Serialize(new
+        {
+            type = "FeatureCollection",
+            metadata = new
+            {
+                schema = "world-conquest.phase13-world-cell-coverage.v1",
+                status = "stage-complete",
+                stage = "world-cell-coverage-difference-complete",
+                generatedAtUtc = DateTime.UtcNow,
+                branchSha = Environment.GetEnvironmentVariable("WORLD_CONQUEST_BRANCH_SHA") ??
+                    Environment.GetEnvironmentVariable("GITHUB_SHA") ?? "local-unpinned",
+                variant,
+                sourceGraphSha256 = graphSha256,
+                method = coverageDifferenceMethod,
+                sourceMaskPositiveAreaOverlapPairCount,
+                sourceMaskUnionAreaKm2 = GeometryAreaKm2(sourceMaskUnion),
+                generatedCellUnionAreaKm2 = GeometryAreaKm2(generatedCellUnion),
+                gainedAreaKm2 = worldCoverageGainKm2,
+                lostAreaKm2 = worldCoverageLossKm2,
+                worldAreaIdentityResidualKm2,
+                territoryMetrics = perTerritoryCellCoverage
+            },
+            features = worldCoverageFeatures
+        }, new JsonSerializerOptions { WriteIndented = false }));
+        await WriteInputManifestAsync("world-cell-coverage-complete",
+            graphPath, outsideCitiesPath, outsideCitiesBeforePath, experimentalGraphPath,
+            cellCoveragePath, worldCoveragePath);
+        await SaveCheckpoint("world-cell-coverage-persisted", new
+        {
+            file = Path.GetFileName(worldCoveragePath),
+            bytes = new FileInfo(worldCoveragePath).Length,
+            sha256 = ComputeFileSha256(worldCoveragePath),
+            featureCount = worldCoverageFeatures.Count,
+            gainedAreaKm2 = worldCoverageGainKm2,
+            lostAreaKm2 = worldCoverageLossKm2,
+            differenceMethod = coverageDifferenceMethod,
+            inputManifest = Path.GetFileName(inputManifestPath)
+        });
+        if (!maskWorldGain.IsEmpty && worldCoverageGainKm2 > 0)
+            diagnostics.Add(Feature("world-cell-coverage-gained", maskWorldGain, new Dictionary<string, object?>
+            {
+                ["areaKm2"] = worldCoverageGainKm2,
+                ["category"] = "world-cell-coverage",
+                ["severity"] = worldCoverageGainKm2 >= 10000 ? "critical" : worldCoverageGainKm2 >= 100 ? "high" : worldCoverageGainKm2 >= 1 ? "medium" : "low"
+            }));
+        if (!maskWorldLoss.IsEmpty && worldCoverageLossKm2 > 0)
+            diagnostics.Add(Feature("world-cell-coverage-lost", maskWorldLoss, new Dictionary<string, object?>
+            {
+                ["areaKm2"] = worldCoverageLossKm2,
+                ["category"] = "world-cell-coverage",
+                ["severity"] = worldCoverageLossKm2 >= 10000 ? "critical" : worldCoverageLossKm2 >= 100 ? "high" : worldCoverageLossKm2 >= 1 ? "medium" : "low"
+            }));
         (int Count, double AreaKm2) AddWorldUnionHoleDiagnostics(Geometry union, string version)
         {
             var count = 0;
@@ -1538,7 +1785,7 @@ static partial class VoronoiLab
         });
         await WriteInputManifestAsync("viewer-data-complete",
             graphPath, outsideCitiesPath, outsideCitiesBeforePath, inventoryCsvPath, inventoryBeforeCsvPath,
-            experimentalGraphPath, territoryPath, topologyPath, diagnosticsPath);
+            experimentalGraphPath, territoryPath, topologyPath, cellCoveragePath, worldCoveragePath, diagnosticsPath);
         var sourceExactEdgeSet = sourceEdgeSet;
         var exactCellEdgeSet = exactCellAdjacencyPairs;
         var toleranceCellEdgeSet = toleranceOnlyCellAdjacencyPairs;
@@ -1695,6 +1942,9 @@ static partial class VoronoiLab
                 sourceMaskUnionAreaKm2 = GeometryAreaKm2(sourceMaskUnion),
                 worldCoverageGainKm2 = GeometryAreaKm2(maskWorldGain),
                 worldCoverageLossKm2 = GeometryAreaKm2(maskWorldLoss),
+                worldCoverageDifferenceMethod = coverageDifferenceMethod,
+                worldAreaIdentityResidualKm2,
+                sourceMaskPositiveAreaOverlapPairCount,
                 worldUnionHoles = new
                 {
                     correctedMaskCount = sourceWorldHoles.Count,
@@ -1729,12 +1979,21 @@ static partial class VoronoiLab
                     Convert.ToDouble(row.GetType().GetProperty("gainedAreaKm2")!.GetValue(row), CultureInfo.InvariantCulture)),
                 lostAreaKm2 = allTerritoryAreaMetrics.Sum(row =>
                     Convert.ToDouble(row.GetType().GetProperty("lostAreaKm2")!.GetValue(row), CultureInfo.InvariantCulture)),
-                territoryMetrics = allTerritoryAreaMetrics
+                territoryMetrics = allTerritoryAreaMetrics,
+                differencesFile = Path.GetFileName(cellCoveragePath),
+                globalCoverageFile = Path.GetFileName(worldCoveragePath),
+                globalGainedAreaKm2 = worldCoverageGainKm2,
+                globalLostAreaKm2 = worldCoverageLossKm2,
+                globalDifferenceMethod = coverageDifferenceMethod,
+                worldAreaIdentityResidualKm2,
+                sourceMaskPositiveAreaOverlapPairCount
             },
             files = new[]
             {
                 Path.GetFileName(territoryPath),
                 Path.GetFileName(topologyPath),
+                Path.GetFileName(cellCoveragePath),
+                Path.GetFileName(worldCoveragePath),
                 Path.GetFileName(experimentalGraphPath),
                 Path.GetFileName(outsideCitiesPath),
                 Path.GetFileName(outsideCitiesBeforePath),

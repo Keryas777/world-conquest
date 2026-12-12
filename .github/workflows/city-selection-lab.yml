@@ -107,23 +107,19 @@ jobs:
           PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
         shell: bash
         run: |
-          run_id="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs?branch=${PR_HEAD_REF}&event=pull_request&per_page=100" --jq '.workflow_runs | map(select(.conclusion == "success")) | sort_by(.created_at) | last | .id // empty')"
-          if [[ -z "$run_id" ]]; then
-            echo "No successful run exists on this PR branch to supply reusable Phase 1.3 data." >&2
+          artifact_info="$(gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts?per_page=100&name=global-frontier-phase13-complete" | jq -r --arg branch "$PR_HEAD_REF" '.artifacts | map(select(.expired == false and .workflow_run.head_branch == $branch)) | sort_by(.created_at) | last | if . == null then "" else "\(.id) \(.workflow_run.id)" end')"
+          if [[ -z "$artifact_info" ]]; then
+            echo "No unexpired completed Phase 1.3 artifact exists on this PR branch." >&2
             exit 1
           fi
-          artifact_id="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/artifacts?per_page=100" --jq '.artifacts[] | select(.name == "global-frontier-preview" and .expired == false) | .id' | head -n 1)"
-          if [[ -z "$artifact_id" ]]; then
-            echo "Successful run ${run_id} has no unexpired global-frontier-preview artifact." >&2
-            exit 1
-          fi
+          read -r artifact_id run_id <<< "$artifact_info"
           echo "run_id=${run_id}" >> "$GITHUB_OUTPUT"
           echo "Reusing Phase 1.3 artifact ${artifact_id} from run ${run_id}."
       - name: Download reusable Phase 1.3 data
         if: github.event_name == 'pull_request' && steps.scope.outputs.viewer_only == 'true'
         uses: actions/download-artifact@v4
         with:
-          name: global-frontier-preview
+          name: global-frontier-phase13-complete
           path: data/generated/global-frontier-preview
           github-token: ${{ github.token }}
           repository: ${{ github.repository }}
@@ -189,6 +185,7 @@ jobs:
           cp docs/hybrid-frontier-lab.html data/generated/frontier-preview/index.html
           cp data/generated/city-selection/hybrid-frontier-lab.json data/generated/frontier-preview/hybrid-frontier-lab.json
       - name: Prepare global frontier preview
+        id: global_preview
         if: always() && github.event_name == 'pull_request' && steps.scope.outputs.global_only == 'true'
         run: |
           mkdir -p data/generated/global-frontier-preview
@@ -213,6 +210,13 @@ jobs:
           if [[ -f data/generated/global-frontier-preview/global-frontier-inspection-manifest.json ]]; then
             node tools/CitySelection/package-global-frontier-standalone.cjs data/generated/global-frontier-preview
           fi
+          if [[ -f data/generated/global-frontier-preview/global-frontier-inspection-manifest.json ]]; then
+            echo "artifact_name=global-frontier-phase13-complete" >> "$GITHUB_OUTPUT"
+          elif [[ "${{ steps.scope.outputs.phase13_qualification_only }}" == "true" ]]; then
+            echo "artifact_name=global-frontier-phase13-partial" >> "$GITHUB_OUTPUT"
+          else
+            echo "artifact_name=global-frontier-preview" >> "$GITHUB_OUTPUT"
+          fi
       - name: Test global viewer on Playwright WebKit mobile
         if: success() && github.event_name == 'pull_request' && steps.scope.outputs.global_only == 'true' && (steps.scope.outputs.viewer_only == 'true' || steps.scope.outputs.source_network_only != 'true' || steps.scope.outputs.phase13_qualification_only == 'true') && (hashFiles('data/generated/city-selection/global-frontier-inspection-manifest.json') != '' || hashFiles('data/generated/global-frontier-preview/global-frontier-inspection-manifest.json') != '')
         run: |
@@ -230,7 +234,7 @@ jobs:
         if: always() && github.event_name == 'pull_request' && steps.scope.outputs.global_only == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: global-frontier-preview
+          name: ${{ steps.global_preview.outputs.artifact_name }}
           path: data/generated/global-frontier-preview/
           if-no-files-found: error
       - name: Publish generated C4 lab to docs

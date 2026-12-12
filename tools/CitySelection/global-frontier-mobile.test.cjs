@@ -21,6 +21,8 @@ async function main() {
     'global-frontier-inspection-territories.geojson',
     'global-frontier-inspection-topology.geojson',
     'global-frontier-inspection-diagnostics.geojson',
+    'global-frontier-inspection-cell-coverage.geojson',
+    'global-frontier-inspection-world-coverage.geojson',
     'global-frontier-experimental-voronoi-graph.json',
     'global-frontier-city-mask-inventory-before.json',
     'global-frontier-city-mask-inventory.json'
@@ -62,10 +64,24 @@ async function main() {
     const experimental = JSON.parse(fs.readFileSync(path.join(root, 'global-frontier-experimental-voronoi-graph.json'), 'utf8'));
     const before = JSON.parse(fs.readFileSync(path.join(root, 'global-frontier-city-mask-inventory-before.json'), 'utf8'));
     const after = JSON.parse(fs.readFileSync(path.join(root, 'global-frontier-city-mask-inventory.json'), 'utf8'));
+    const cellCoverage = JSON.parse(fs.readFileSync(path.join(root, 'global-frontier-inspection-cell-coverage.geojson'), 'utf8'));
+    const worldCoverage = JSON.parse(fs.readFileSync(path.join(root, 'global-frontier-inspection-world-coverage.geojson'), 'utf8'));
     assert.equal(graph.cells.length, 9895, 'Published graph should contain all 9,895 cities');
     assert.equal(manifest.experimentalCellGraph.actualCells, 9895, 'C# regeneration should account for all 9,895 cities');
     assert.equal(manifest.territoryReconstruction.reconstructedTerritories, 243, 'C# method B should reconstruct all territories');
     assert.equal(manifest.experimentalCellGraph.actualTerritories, 243, 'Experimental graph should preserve all territories');
+    assert.equal(cellCoverage.metadata.status, 'stage-complete', 'Per-territory coverage results must be persisted as a completed checkpoint');
+    assert.equal(cellCoverage.metadata.stage, 'per-territory-cell-coverage-complete');
+    assert.equal(cellCoverage.metadata.variant, manifest.variant, 'Coverage checkpoint must match the qualification variant');
+    assert.equal(cellCoverage.metadata.sourceGraphSha256, manifest.sourceGraphSha256, 'Coverage checkpoint must match the source graph');
+    assert.equal(cellCoverage.metadata.territoryMetrics.length, 243, 'Coverage checkpoint must retain metrics for all territories');
+    assert.equal(worldCoverage.metadata.status, 'stage-complete', 'World coverage geometry must be persisted before final diagnostics');
+    assert.equal(worldCoverage.metadata.variant, manifest.variant, 'World coverage result must match the qualification variant');
+    assert.equal(worldCoverage.metadata.sourceGraphSha256, manifest.sourceGraphSha256, 'World coverage must match the source graph');
+    assert.equal(worldCoverage.metadata.method, manifest.territoryCellCoverage.globalDifferenceMethod,
+      'Inspection manifest and persisted global coverage result must identify the same method');
+    assert.equal(worldCoverage.metadata.gainedAreaKm2, manifest.territoryCellCoverage.globalGainedAreaKm2);
+    assert.equal(worldCoverage.metadata.lostAreaKm2, manifest.territoryCellCoverage.globalLostAreaKm2);
     assert.equal(new Set(experimental.cells.map(cell => cell.id)).size, 9895, 'Experimental graph should preserve unique city ids');
     assert.equal(before.cities.length, manifest.cityMaskInventory.beforeTotal, 'Before-inventory count should match its manifest');
     assert.equal(before.cities.length, 373, 'The reference audit should inventory all 373 previously identified off-mask cities');
@@ -157,7 +173,7 @@ async function main() {
       await page.waitForFunction(() => document.querySelector('#phase13Metadata')?.textContent.includes('9895 cellules'));
       assert.match(await page.locator('#phase13Metadata').innerText(), /SHA .*·.*243\/243 territoires égaux/);
       assert.match(await page.locator('.phase-legend').innerText(), /Distances sphériques indicatives.*hautes latitudes.*antiméridien/);
-      const requiredLayers = ['published', 'sourceCells', 'baseline', 'mask', 'rebuilt', 'cells', 'cities', 'allCities', 'coast', 'borders', 'adjacency', 'overlap', 'holes', 'components', 'invalid', 'gained', 'lost'];
+      const requiredLayers = ['published', 'sourceCells', 'baseline', 'mask', 'rebuilt', 'cells', 'cities', 'allCities', 'coast', 'borders', 'adjacency', 'overlap', 'holes', 'components', 'invalid', 'gained', 'lost', 'cellCoverageGained', 'cellCoverageLost', 'cellTerritoryGained', 'cellTerritoryLost'];
       for (const layer of requiredLayers)
         assert.equal(await page.locator(`[data-phase-layer="${layer}"]`).count(), 1, `Missing independent ${layer} viewer layer`);
 
@@ -193,6 +209,10 @@ async function main() {
       await page.locator('[data-phase-layer="baseline"]').uncheck();
       await page.locator('[data-phase-layer="gained"]').check();
       await page.locator('[data-phase-layer="gained"]').uncheck();
+      for (const layer of ['cellCoverageGained', 'cellCoverageLost', 'cellTerritoryGained', 'cellTerritoryLost']) {
+        await page.locator(`[data-phase-layer="${layer}"]`).check();
+        await page.locator(`[data-phase-layer="${layer}"]`).uncheck();
+      }
       await page.locator('[data-phase-shortcut="abu"]').click();
       const cityOutsideCategory = page.locator('#phaseCategory option[value="city-outside-mask"]');
       if (await cityOutsideCategory.count()) await page.locator('#phaseCategory').selectOption('city-outside-mask');
