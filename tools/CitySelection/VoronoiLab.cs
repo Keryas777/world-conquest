@@ -1692,7 +1692,7 @@ static class VoronoiLab
                 .OrderBy(value => value, StringComparer.Ordinal).ToArray();
             var addedAdjacencies = correctedAdjacencies.Except(baselineAdjacencies, StringComparer.Ordinal)
                 .OrderBy(value => value, StringComparer.Ordinal).ToArray();
-            var report = new
+            var adjacencyDeltaReport = new
             {
                 schemaVersion = 1,
                 generatedAtUtc = DateTime.UtcNow,
@@ -1724,11 +1724,11 @@ static class VoronoiLab
                 processWorkingSetBytes = Process.GetCurrentProcess().WorkingSet64
             };
             Directory.CreateDirectory(outDir);
-            var outputPath = Path.Combine(outDir, "global-frontier-territory-source-provenance.json");
-            await File.WriteAllTextAsync(outputPath,
-                JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }));
+            var adjacencyDeltaOutputPath = Path.Combine(outDir, "global-frontier-territory-source-provenance.json");
+            await File.WriteAllTextAsync(adjacencyDeltaOutputPath,
+                JsonSerializer.Serialize(adjacencyDeltaReport, new JsonSerializerOptions { WriteIndented = true }));
             Console.WriteLine(
-                $"Territory adjacency delta audit saved: {outputPath}; " +
+                $"Territory adjacency delta audit saved: {adjacencyDeltaOutputPath}; " +
                 $"{baselineAdjacencies.Length}->{correctedAdjacencies.Length}, " +
                 $"{lostAdjacencies.Length} lost, {addedAdjacencies.Length} added, " +
                 $"{total.Elapsed.TotalSeconds:F1}s.");
