@@ -123,6 +123,21 @@ static class Program
             return;
         }
 
+        if (args.Contains("--world-conquest-phase13-qualification-only", StringComparer.OrdinalIgnoreCase))
+        {
+            var publishedGraph = Path.Combine("docs", "voronoi-graph.json");
+            var localGraph = Path.Combine(outDir, "voronoi-graph.json");
+            if (!File.Exists(publishedGraph))
+                throw new FileNotFoundException("Phase 1.3 qualification requires docs/voronoi-graph.json.", publishedGraph);
+
+            File.Copy(publishedGraph, localGraph, overwrite: true);
+            GlobalFrontierLab.RunSelfTests();
+            VoronoiLab.RunSerializationSelfTests();
+            await VoronoiLab.RunTerritorySourceProvenanceAuditAsync(
+                outDir, phase13Qualification: true);
+            return;
+        }
+
         if (args.Contains("--global-frontier-territory-exclusivity-experiment-only", StringComparer.OrdinalIgnoreCase))
         {
             var publishedGraph = Path.Combine("docs", "voronoi-graph.json");

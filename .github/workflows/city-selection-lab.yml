@@ -48,6 +48,7 @@ jobs:
           global_only=false
           source_network_only=false
           source_network_targeted_only=false
+          phase13_qualification_only=false
           douala_serialization_only=false
           if [[ "${{ github.event_name }}" == "pull_request" || "${{ github.event_name }}" == "push" ]]; then
             if [[ "${{ github.event_name }}" == "pull_request" ]]; then
@@ -61,11 +62,14 @@ jobs:
               c4_only=true
             elif [[ -n "$changed" ]] && ! echo "$changed" | grep -Ev '^(tools/CitySelection/(AdaptiveHybridFrontierLab|HybridFrontierLab)\.cs|docs/hybrid-frontier-lab\.html|\.github/workflows/city-selection-lab\.yml)$' >/dev/null; then
               frontier_only=true
-            elif [[ -n "$changed" ]] && ! echo "$changed" | grep -Ev '^(tools/CitySelection/(GlobalFrontierLab|GlobalFrontierReconstruction|VoronoiLab|Program)\.cs|tools/CitySelection/global-frontier-mobile\.test\.cjs|docs/global-frontier-lab\.html|docs/global-frontier-audit\.md|\.github/workflows/city-selection-lab\.yml)$' >/dev/null; then
+            elif [[ -n "$changed" ]] && ! echo "$changed" | grep -Ev '^(tools/CitySelection/(GlobalFrontierLab|GlobalFrontierReconstruction|VoronoiLab|VoronoiLab\.Phase13|Program)\.cs|tools/CitySelection/(global-frontier-mobile\.test|package-global-frontier-standalone)\.cjs|docs/global-frontier-lab\.html|docs/global-frontier-audit\.md|\.github/workflows/city-selection-lab\.yml)$' >/dev/null; then
               global_only=true
             fi
-            if [[ -n "$changed" ]] && ! echo "$changed" | grep -Ev '^(tools/CitySelection/(GlobalFrontierLab|GlobalFrontierReconstruction|VoronoiLab|Program)\.cs|\.github/workflows/city-selection-lab\.yml|docs/global-frontier-audit\.md)$' >/dev/null; then
+            if [[ -n "$changed" ]] && ! echo "$changed" | grep -Ev '^(tools/CitySelection/(GlobalFrontierLab|GlobalFrontierReconstruction|VoronoiLab|VoronoiLab\.Phase13|Program)\.cs|\.github/workflows/city-selection-lab\.yml|docs/global-frontier-audit\.md)$' >/dev/null; then
               source_network_only=true
+            fi
+            if [[ -n "$changed" ]] && echo "$changed" | grep -q '^tools/CitySelection/VoronoiLab\.Phase13\.cs$'; then
+              phase13_qualification_only=true
             fi
             if [[ -n "$changed" ]] &&
               ! echo "$changed" | grep -Ev '^(tools/CitySelection/(GlobalFrontierLab|GlobalFrontierReconstruction|VoronoiLab|Program)\.cs|\.github/workflows/city-selection-lab\.yml|docs/global-frontier-audit\.md)$' >/dev/null &&
@@ -83,6 +87,7 @@ jobs:
           echo "global_only=$global_only" >> "$GITHUB_OUTPUT"
           echo "source_network_only=$source_network_only" >> "$GITHUB_OUTPUT"
           echo "source_network_targeted_only=$source_network_targeted_only" >> "$GITHUB_OUTPUT"
+          echo "phase13_qualification_only=$phase13_qualification_only" >> "$GITHUB_OUTPUT"
           echo "douala_serialization_only=$douala_serialization_only" >> "$GITHUB_OUTPUT"
           echo "C4-only mode: $c4_only"
           echo "Frontier-only mode: $frontier_only"
@@ -108,18 +113,24 @@ jobs:
         if: steps.scope.outputs.c4_only != 'true' && steps.scope.outputs.frontier_only == 'true'
         run: dotnet run --project tools/CitySelection/CitySelection.csproj --configuration Release -- --frontier-only
       - name: Run global frontier screening and reconstruction
-        if: steps.scope.outputs.global_only == 'true' && steps.scope.outputs.source_network_only != 'true'
+        if: steps.scope.outputs.global_only == 'true' && steps.scope.outputs.source_network_only != 'true' && steps.scope.outputs.phase13_qualification_only != 'true'
         run: dotnet run --project tools/CitySelection/CitySelection.csproj --configuration Release -- --global-frontier-only
+      - name: Run Phase 1.3 geographic qualification
+        if: steps.scope.outputs.global_only == 'true' && steps.scope.outputs.phase13_qualification_only == 'true'
+        timeout-minutes: 25
+        env:
+          WORLD_CONQUEST_BRANCH_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: dotnet run --project tools/CitySelection/CitySelection.csproj --configuration Release -- --world-conquest-phase13-qualification-only
       - name: Run targeted Douala serialization diagnostic
         if: steps.scope.outputs.global_only == 'true' && steps.scope.outputs.source_network_only == 'true' && steps.scope.outputs.douala_serialization_only == 'true'
         timeout-minutes: 2
         run: dotnet run --project tools/CitySelection/CitySelection.csproj --configuration Release -- --douala-serialization-diagnostic-only
       - name: Run targeted exclusive-mask adjacency delta audit
-        if: steps.scope.outputs.global_only == 'true' && steps.scope.outputs.source_network_only == 'true' && steps.scope.outputs.source_network_targeted_only == 'true' && steps.scope.outputs.douala_serialization_only != 'true'
+        if: steps.scope.outputs.global_only == 'true' && steps.scope.outputs.source_network_only == 'true' && steps.scope.outputs.source_network_targeted_only == 'true' && steps.scope.outputs.douala_serialization_only != 'true' && steps.scope.outputs.phase13_qualification_only != 'true'
         timeout-minutes: 25
         run: dotnet run --project tools/CitySelection/CitySelection.csproj --configuration Release -- --global-frontier-territory-adjacency-delta-only
       - name: Run source network polygonization audit only
-        if: steps.scope.outputs.global_only == 'true' && steps.scope.outputs.source_network_only == 'true' && steps.scope.outputs.source_network_targeted_only != 'true'
+        if: steps.scope.outputs.global_only == 'true' && steps.scope.outputs.source_network_only == 'true' && steps.scope.outputs.source_network_targeted_only != 'true' && steps.scope.outputs.phase13_qualification_only != 'true'
         timeout-minutes: 25
         run: dotnet run --project tools/CitySelection/CitySelection.csproj --configuration Release -- --global-frontier-source-network-only
       - name: Run full city-selection experiments
@@ -151,9 +162,17 @@ jobs:
           test -f data/generated/city-selection/global-frontier-source-network-audit.json && cp data/generated/city-selection/global-frontier-source-network-audit.json data/generated/global-frontier-preview/global-frontier-source-network-audit.json || true
           test -f data/generated/city-selection/global-frontier-source-network-targeted-audit.json && cp data/generated/city-selection/global-frontier-source-network-targeted-audit.json data/generated/global-frontier-preview/global-frontier-source-network-targeted-audit.json || true
           test -f data/generated/city-selection/global-frontier-territory-source-provenance.json && cp data/generated/city-selection/global-frontier-territory-source-provenance.json data/generated/global-frontier-preview/global-frontier-territory-source-provenance.json || true
+          cp data/generated/city-selection/global-frontier-inspection-* data/generated/global-frontier-preview/ 2>/dev/null || true
+          cp data/generated/city-selection/global-frontier-experimental-voronoi-graph.json data/generated/global-frontier-preview/ 2>/dev/null || true
+          cp data/generated/city-selection/global-frontier-city-mask-inventory*.json data/generated/global-frontier-preview/ 2>/dev/null || true
+          cp data/generated/city-selection/global-frontier-city-mask-inventory*.csv data/generated/global-frontier-preview/ 2>/dev/null || true
+          cp data/generated/city-selection/global-frontier-phase13-checkpoint.json data/generated/global-frontier-preview/ 2>/dev/null || true
           cp data/generated/city-selection/global-frontier-reconstruction-*.geojson data/generated/global-frontier-preview/ 2>/dev/null || true
+          if [[ "${{ steps.scope.outputs.phase13_qualification_only }}" == "true" && -f data/generated/global-frontier-preview/global-frontier-inspection-manifest.json ]]; then
+            node tools/CitySelection/package-global-frontier-standalone.cjs data/generated/global-frontier-preview
+          fi
       - name: Test global viewer on Playwright WebKit mobile
-        if: success() && github.event_name == 'pull_request' && steps.scope.outputs.global_only == 'true' && steps.scope.outputs.source_network_only != 'true'
+        if: success() && github.event_name == 'pull_request' && steps.scope.outputs.global_only == 'true' && (steps.scope.outputs.source_network_only != 'true' || steps.scope.outputs.phase13_qualification_only == 'true')
         run: |
           npm install --prefix /tmp/wc-playwright playwright
           /tmp/wc-playwright/node_modules/.bin/playwright install --with-deps webkit

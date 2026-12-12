@@ -9,7 +9,7 @@ using NetTopologySuite.Geometries.Utilities;
 using NetTopologySuite.Operation.Union;
 using NetTopologySuite.Triangulate;
 
-static class VoronoiLab
+static partial class VoronoiLab
 {
     sealed record Pt(double X, double Y);
 
@@ -1005,7 +1005,7 @@ static class VoronoiLab
             {
                 var properties = feature.GetProperty("properties");
                 var codes = ReadTerritoryCodes(properties, wanted).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-                if (codes.Length == 0) continue;
+                if (legacyCodes.Length == 0) continue;
 
                 var geometry = ParseGeoJsonGeometry(feature.GetProperty("geometry"));
                 if (geometry is null || geometry.IsEmpty) continue;
@@ -1155,7 +1155,11 @@ static class VoronoiLab
         return result;
     }
 
-    public static async Task RunTerritorySourceProvenanceAuditAsync(string outDir, bool exclusiveOverlayOnly = false, bool adjacencyDeltaOnly = false)
+    public static async Task RunTerritorySourceProvenanceAuditAsync(
+        string outDir,
+        bool exclusiveOverlayOnly = false,
+        bool adjacencyDeltaOnly = false,
+        bool phase13Qualification = false)
     {
         var total = Stopwatch.StartNew();
         const double adjacencyLengthFloorDegrees = 1e-6;
@@ -1189,6 +1193,19 @@ static class VoronoiLab
         var territoryByCityId = cells.ToDictionary(
             cell => cell.GetProperty("id").GetInt64(),
             cell => cell.GetProperty("territoryCode").GetString() ?? "");
+        var ownerCodeByCityId = cells.ToDictionary(
+            cell => cell.GetProperty("id").GetInt64(),
+            cell => cell.GetProperty("ownerCode").GetString() ?? cell.GetProperty("territoryCode").GetString() ?? "");
+        var sourceCellEdges = graphDocument.RootElement.GetProperty("edges").EnumerateArray()
+            .Select(edge => (A: edge.GetProperty("a").GetInt64(), B: edge.GetProperty("b").GetInt64()))
+            .ToArray();
+        string TerritoryPairKey(string a, string b) => string.CompareOrdinal(a, b) <= 0 ? a + "-" + b : b + "-" + a;
+        var publishedTerritoryAdjacencies = sourceCellEdges
+            .Where(edge => territoryByCityId.ContainsKey(edge.A) && territoryByCityId.ContainsKey(edge.B))
+            .Select(edge => (A: territoryByCityId[edge.A], B: territoryByCityId[edge.B]))
+            .Where(pair => !string.Equals(pair.A, pair.B, StringComparison.OrdinalIgnoreCase))
+            .Select(pair => TerritoryPairKey(pair.A, pair.B))
+            .Distinct(StringComparer.Ordinal).OrderBy(value => value, StringComparer.Ordinal).ToArray();
         var wanted = territoryByCityId.Values
             .Where(code => !string.IsNullOrWhiteSpace(code))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -1199,7 +1216,11 @@ static class VoronoiLab
         var allParts = CreateLayerMap(wanted, sources);
         var noPostalParts = wanted.ToDictionary(code => code, _ => new List<Geometry>(), StringComparer.OrdinalIgnoreCase);
         var targetFeatureAudit = new List<object>();
+        var regionalIslandFeatureAudit = new List<object>();
+        var postalOnlyFeatureAudit = new List<object>();
         var sourceHashes = new List<object>();
+        Geometry? abuMusaGeometry = null;
+        object? abuMusaFeatureIdentity = null;
         using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(2) };
 
         static string? ReadString(JsonElement properties, string key) =>
@@ -1222,36 +1243,106 @@ static class VoronoiLab
             sourceHashes.Add(new
             {
                 file = fileName,
+                sourceUri = "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/" + fileName,
+                upstreamRef = "master at acquisition; mutable upstream ref, exact content pinned by SHA-256",
                 sha256 = Convert.ToHexString(SHA256.HashData(sourceBytes)).ToLowerInvariant(),
                 bytes = sourceBytes.Length
             });
             using var document = JsonDocument.Parse(sourceBytes);
             var matched = 0;
+            var sourceFeatureIndex = -1;
             foreach (var feature in document.RootElement.GetProperty("features").EnumerateArray())
             {
+                sourceFeatureIndex++;
                 var properties = feature.GetProperty("properties");
-                var codes = ReadTerritoryCodes(properties, wanted).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                if (fileName == "ne_10m_admin_0_scale_rank_minor_islands.geojson")
+                {
+                    var brName = ReadString(properties, "sr_br_name");
+                    var subunit = ReadString(properties, "sr_subunit");
+                    var bbox = feature.TryGetProperty("bbox", out var bboxElement) &&
+                        bboxElement.ValueKind == JsonValueKind.Array && bboxElement.GetArrayLength() >= 4
+                        ? bboxElement.EnumerateArray().Select(value => value.GetDouble()).Take(4).ToArray()
+                        : Array.Empty<double>();
+                    Geometry? islandGeometry = bbox.Length == 4 ? null : ParseGeoJsonGeometry(feature.GetProperty("geometry"));
+                    var featureBounds = bbox.Length == 4 ? bbox : islandGeometry is null ? Array.Empty<double>() : new[]
+                    {
+                        islandGeometry.EnvelopeInternal.MinX, islandGeometry.EnvelopeInternal.MinY,
+                        islandGeometry.EnvelopeInternal.MaxX, islandGeometry.EnvelopeInternal.MaxY
+                    };
+                    var regionalWindow = featureBounds.Length == 4 && featureBounds[0] <= 57.0 && featureBounds[2] >= 53.0 &&
+                        featureBounds[1] <= 28.0 && featureBounds[3] >= 24.0;
+                    if (regionalWindow || (brName?.Contains("Abu Musa", StringComparison.OrdinalIgnoreCase) ?? false) ||
+                        (subunit?.Contains("Tunb", StringComparison.OrdinalIgnoreCase) ?? false))
+                    {
+                        islandGeometry ??= ParseGeoJsonGeometry(feature.GetProperty("geometry"));
+                        var envelope = islandGeometry?.EnvelopeInternal;
+                        regionalIslandFeatureAudit.Add(new
+                        {
+                            source = fileName,
+                            sourceFeatureIndex,
+                            naturalEarthId = feature.TryGetProperty("id", out var featureId) ? featureId.ToString() : null,
+                            featureClass = ReadString(properties, "featurecla"),
+                            sovA3 = ReadString(properties, "sr_sov_a3"),
+                            adminA3 = ReadString(properties, "sr_adm0_a3"),
+                            geoUnitA3 = ReadString(properties, "sr_gu_a3"),
+                            subunit,
+                            breakName = brName,
+                            regionalAuditWindow = "53–57°E, 24–28°N; also include features explicitly named Abu Musa or Tunb",
+                            scaleRank = properties.TryGetProperty("scalerank", out var scale) ? scale.GetInt32() : (int?)null,
+                            bounds = envelope is null ? null : new[] { envelope.MinX, envelope.MinY, envelope.MaxX, envelope.MaxY },
+                            areaKm2 = islandGeometry is null ? (double?)null : GeometryAreaKm2(islandGeometry)
+                        });
+                    }
+                }
+                var legacyCodes = ReadTerritoryCodes(properties, wanted, allowPostalFallback: true)
+                    .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
                 var codesWithoutPostal = ReadTerritoryCodes(properties, wanted, allowPostalFallback: false)
                     .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var codes = codesWithoutPostal.OrderBy(code => code, StringComparer.Ordinal).ToArray();
+                var postalOnlyCodes = legacyCodes.Except(codes, StringComparer.OrdinalIgnoreCase)
+                    .OrderBy(code => code, StringComparer.Ordinal).ToArray();
+                if (postalOnlyCodes.Length > 0)
+                {
+                    var postalGeometry = ParseGeoJsonGeometry(feature.GetProperty("geometry"));
+                    var postalBounds = postalGeometry?.EnvelopeInternal;
+                    postalOnlyFeatureAudit.Add(new
+                    {
+                        source = fileName,
+                        sourceFeatureIndex,
+                        postalOnlyTerritoryCodes = postalOnlyCodes,
+                        postCode = ReadString(properties, "POSTAL"),
+                        isoA2 = ReadString(properties, "ISO_A2"),
+                        isoA2Eh = ReadString(properties, "ISO_A2_EH"),
+                        worldBankA2 = ReadString(properties, "WB_A2"),
+                        adm0A3 = ReadString(properties, "ADM0_A3"),
+                        name = ReadString(properties, "NAME"),
+                        admin = ReadString(properties, "ADMIN"),
+                        subunit = ReadString(properties, "SUBUNIT"),
+                        bounds = postalBounds is null ? null : new[] { postalBounds.MinX, postalBounds.MinY, postalBounds.MaxX, postalBounds.MaxY },
+                        areaKm2 = postalGeometry is null ? (double?)null : GeometryAreaKm2(postalGeometry),
+                        approvedExplicitMapping = false
+                    });
+                }
                 if (codes.Length == 0) continue;
 
                 var geometry = ParseGeoJsonGeometry(feature.GetProperty("geometry"));
                 if (geometry is null || geometry.IsEmpty) continue;
                 matched++;
 
-                foreach (var code in codes)
+                foreach (var code in legacyCodes)
                 {
                     allParts[code][fileName].Add(geometry);
-                    if (codesWithoutPostal.Contains(code))
-                        noPostalParts[code].Add(geometry);
                 }
+                foreach (var code in codes)
+                    noPostalParts[code].Add(geometry);
 
-                var focusedMatches = codes.Where(focusedCodes.Contains).ToArray();
+                var focusedMatches = legacyCodes.Where(focusedCodes.Contains).ToArray();
                 if (focusedMatches.Length == 0) continue;
                 var envelope = geometry.EnvelopeInternal;
                 targetFeatureAudit.Add(new
                 {
                     source = fileName,
+                    sourceFeatureIndex,
                     featureId = feature.TryGetProperty("id", out var id) ? id.ToString() : null,
                     matchedTerritories = focusedMatches,
                     matchedWithoutPostalFallback = focusedMatches.Where(c => codesWithoutPostal.Contains(c)).ToArray(),
@@ -1265,6 +1356,8 @@ static class VoronoiLab
                         breakName = ReadString(properties, "BRK_NAME"),
                         formalEn = ReadString(properties, "FORMAL_EN"),
                         adm0A3 = ReadString(properties, "ADM0_A3"),
+                        sovA3 = ReadString(properties, "SOV_A3"),
+                        srSovA3 = ReadString(properties, "SR_SOV_A3"),
                         isoA2 = ReadString(properties, "ISO_A2"),
                         isoA2Eh = ReadString(properties, "ISO_A2_EH"),
                         wbA2 = ReadString(properties, "WB_A2"),
@@ -1294,13 +1387,17 @@ static class VoronoiLab
         sourceHashes.Add(new
         {
             file = disputedFile,
+            sourceUri = "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/" + disputedFile,
+            upstreamRef = "master at acquisition; mutable upstream ref, exact content pinned by SHA-256",
             sha256 = Convert.ToHexString(SHA256.HashData(disputedBytes)).ToLowerInvariant(),
             bytes = disputedBytes.Length
         });
         using (var disputedDocument = JsonDocument.Parse(disputedBytes))
         {
+            var disputedFeatureIndex = -1;
             foreach (var feature in disputedDocument.RootElement.GetProperty("features").EnumerateArray())
             {
+                disputedFeatureIndex++;
                 var properties = feature.GetProperty("properties");
                 var name = ReadString(properties, "NAME");
                 var nameLong = ReadString(properties, "NAME_LONG");
@@ -1310,6 +1407,29 @@ static class VoronoiLab
                 var isoA2Eh = ReadString(properties, "ISO_A2_EH");
                 var geometry = ParseGeoJsonGeometry(feature.GetProperty("geometry"));
                 if (geometry is null || geometry.IsEmpty) continue;
+
+                if (string.Equals(breakName, "Abu Musa I.", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(nameLong, "Abu Musa", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(name, "Abu Musa", StringComparison.OrdinalIgnoreCase))
+                {
+                    abuMusaGeometry = geometry;
+                    var envelope = geometry.EnvelopeInternal;
+                    abuMusaFeatureIdentity = new
+                    {
+                        source = disputedFile,
+                        sourceFeatureIndex = disputedFeatureIndex,
+                        naturalEarthId = feature.TryGetProperty("id", out var featureId) ? featureId.ToString() : null,
+                        featureClass = ReadString(properties, "FEATURECLA"),
+                        name, nameLong, admin = ReadString(properties, "ADMIN"),
+                        geounit = ReadString(properties, "GEOUNIT"),
+                        subunit, breakName,
+                        sovereignA3 = ReadString(properties, "SOV_A3"),
+                        adminA3 = ReadString(properties, "ADM0_A3"),
+                        isoA2Eh,
+                        areaKm2 = GeometryAreaKm2(geometry),
+                        bounds = new[] { envelope.MinX, envelope.MinY, envelope.MaxX, envelope.MaxY }
+                    };
+                }
 
                 if (new[] { name, nameLong, subunit, breakName }
                     .Any(value => string.Equals(value, "Crimea", StringComparison.OrdinalIgnoreCase)))
@@ -1408,7 +1528,7 @@ static class VoronoiLab
             (parentCode: "GB", separateCode: "SH", rationale: "SH is a separate geographic territoryCode in the published graph."),
             (parentCode: "GB", separateCode: "IO", rationale: "IO is a separate geographic territoryCode in the published graph.")
         };
-        if (exclusiveOverlayOnly)
+        if (exclusiveOverlayOnly || phase13Qualification)
         {
             foreach (var correction in exclusiveTerritoryCorrectionPairs)
             {
@@ -1447,6 +1567,65 @@ static class VoronoiLab
             }
         }
 
+        var phase13TerritoryByCityId = new Dictionary<long, string>(territoryByCityId);
+        var phase13OwnerCodeByCityId = new Dictionary<long, string>(ownerCodeByCityId);
+        var abuMusaCorrectionDetails = new List<object>();
+        if (phase13Qualification)
+        {
+            if (abuMusaGeometry is null || abuMusaFeatureIdentity is null)
+                throw new InvalidOperationException("Phase 1.3 could not identify the Natural Earth Abu Musa I. disputed-area feature.");
+            if (!exclusiveCandidateMasks.TryGetValue("AE", out var aeMask) ||
+                !exclusiveCandidateMasks.TryGetValue("IR", out var iranMask))
+                throw new InvalidOperationException("Phase 1.3 Abu Musa correction requires both AE and IR masks.");
+            var sourceOverlap = aeMask.Intersection(iranMask);
+            var overlapOutsideAbuMusa = Difference(sourceOverlap, abuMusaGeometry);
+            var unexpectedOverlapAreaKm2 = GeometryAreaKm2(overlapOutsideAbuMusa);
+            if (unexpectedOverlapAreaKm2 > 0.01)
+                throw new InvalidOperationException($"AE–IR overlap exceeds the Abu Musa source geometry by {unexpectedOverlapAreaKm2:F4} km²; no automatic split applied.");
+
+            var movedIsland = Intersection(Union(new[] { aeMask, iranMask }), abuMusaGeometry);
+            if (movedIsland.IsEmpty || !movedIsland.IsValid)
+                throw new InvalidOperationException("Phase 1.3 Abu Musa source geometry does not overlap the AE/IR masks as expected.");
+            var islandRemainderAreaKm2 = GeometryAreaKm2(Difference(abuMusaGeometry, movedIsland));
+            if (islandRemainderAreaKm2 > 0.01)
+                throw new InvalidOperationException($"Phase 1.3 Abu Musa Natural Earth geometry is not fully represented by AE/IR masks; {islandRemainderAreaKm2:F4} km² remain outside, so no artificial extension was applied.");
+            var overlapBeforeKm2 = GeometryAreaKm2(sourceOverlap);
+            var removedFromAeKm2 = GeometryAreaKm2(Intersection(aeMask, movedIsland));
+            var addedToIranKm2 = GeometryAreaKm2(Difference(movedIsland, iranMask));
+            exclusiveCandidateMasks["AE"] = Difference(aeMask, movedIsland);
+            exclusiveCandidateMasks["IR"] = Union(new[] { iranMask, movedIsland });
+            var overlapAfter = exclusiveCandidateMasks["AE"].Intersection(exclusiveCandidateMasks["IR"]);
+            var abuMusaCityId = 400747L;
+            if (!phase13TerritoryByCityId.TryGetValue(abuMusaCityId, out var previousTerritory) ||
+                !phase13OwnerCodeByCityId.TryGetValue(abuMusaCityId, out var previousOwner))
+                throw new InvalidOperationException("GeoNames city 400747 (Abū Mūsá) is missing from the published graph.");
+            var city = cities.Single(item => item.Id == abuMusaCityId);
+            var correctedPoint = GeometryFactory.CreatePoint(new Coordinate(city.Lon, city.Lat));
+            phase13TerritoryByCityId[abuMusaCityId] = "IR";
+            // Hold the political owner constant for this geometry-only experiment; its meaning is an explicit human-review item.
+            phase13OwnerCodeByCityId[abuMusaCityId] = previousOwner;
+            abuMusaCorrectionDetails.Add(new
+            {
+                feature = abuMusaFeatureIdentity,
+                policy = "experimental-only: assign the island geometry to effective-administration territory IR; preserve current ownerCode AE to keep territorial geography distinct from political ownership pending Jérôme's decision",
+                territoryCodeBefore = previousTerritory,
+                territoryCodeAfter = phase13TerritoryByCityId[abuMusaCityId],
+                ownerCodeBefore = previousOwner,
+                ownerCodeAfter = phase13OwnerCodeByCityId[abuMusaCityId],
+                city = new { id = city.Id, city.Name, city.Lat, city.Lon, city.Population },
+                citySeedCoveredByIranAfter = exclusiveCandidateMasks["IR"].Covers(correctedPoint),
+                overlapBeforeKm2,
+                overlapAreaOutsideAbuMusaKm2 = unexpectedOverlapAreaKm2,
+                areaRemovedFromAeKm2 = removedFromAeKm2,
+                areaAddedToIranKm2 = addedToIranKm2,
+                overlapAfterKm2 = GeometryAreaKm2(overlapAfter),
+                sourceGeometryAreaKm2 = GeometryAreaKm2(abuMusaGeometry),
+                sourceGeometryUnrepresentedAreaKm2 = islandRemainderAreaKm2,
+                appliedToPublishedGraph = false,
+                requiresHumanApproval = true
+            });
+        }
+
         object? publishedCellComponentAudit = null;
 
         object MaskSummary(string variant, IReadOnlyDictionary<string, Geometry> masks, bool persistPairProgress = false)
@@ -1459,8 +1638,10 @@ static class VoronoiLab
             var components = 0;
             var holes = 0;
             var areaSum = 0.0;
+            var processedTerritories = 0;
             foreach (var code in wanted.OrderBy(value => value, StringComparer.Ordinal))
             {
+                processedTerritories++;
                 if (!masks.TryGetValue(code, out var mask)) continue;
                 var polygons = new List<Polygon>();
                 CollectPolygonParts(mask, polygons);
@@ -1508,6 +1689,23 @@ static class VoronoiLab
                         minX = envelope.MinX, minY = envelope.MinY, maxX = envelope.MaxX, maxY = envelope.MaxY
                     }
                 });
+                if (phase13Qualification && processedTerritories % 25 == 0)
+                {
+                    Console.WriteLine($"Phase 1.3: {variant} mask seed audit {processedTerritories}/{wanted.Count}; " +
+                        $"elapsed={total.Elapsed.TotalMinutes:F1} min, working-set={Process.GetCurrentProcess().WorkingSet64:N0} bytes.");
+                    File.WriteAllText(Path.Combine(outDir, "global-frontier-phase13-checkpoint.json"),
+                        JsonSerializer.Serialize(new
+                        {
+                            schema = "world-conquest.phase13-checkpoint.v1", status = "running",
+                            stage = "source-mask-city-seed-audit", variant,
+                            completedTerritories = processedTerritories, totalTerritories = wanted.Count,
+                            elapsedMilliseconds = total.ElapsedMilliseconds,
+                            stageElapsedMilliseconds = summaryStarted.ElapsedMilliseconds,
+                            processWorkingSetBytes = Process.GetCurrentProcess().WorkingSet64
+                        }));
+                    if (total.Elapsed > TimeSpan.FromMinutes(19))
+                        throw new TimeoutException($"Phase 1.3 time budget reached during {variant} mask seed audit; checkpoint saved.");
+                }
             }
 
             var overlaps = new List<object>();
@@ -1537,6 +1735,20 @@ static class VoronoiLab
                         };
                         File.WriteAllText(Path.Combine(outDir, "global-frontier-territory-source-provenance.json"),
                             JsonSerializer.Serialize(checkpoint, new JsonSerializerOptions { WriteIndented = true }));
+                    }
+                    if (phase13Qualification && total.Elapsed > TimeSpan.FromMinutes(19))
+                    {
+                        File.WriteAllText(Path.Combine(outDir, "global-frontier-phase13-checkpoint.json"),
+                            JsonSerializer.Serialize(new
+                            {
+                                schema = "world-conquest.phase13-checkpoint.v1", status = "running",
+                                stage = "source-mask-pair-topology", variant,
+                                completedOuterTerritoryPairs = i, totalTerritories = codes.Length,
+                                elapsedMilliseconds = total.ElapsedMilliseconds,
+                                stageElapsedMilliseconds = pairTopology.ElapsedMilliseconds,
+                                processWorkingSetBytes = Process.GetCurrentProcess().WorkingSet64
+                            }));
+                        throw new TimeoutException($"Phase 1.3 time budget reached during {variant} pair topology; checkpoint saved.");
                     }
                 }
                 var a = masks[codes[i]];
@@ -1946,17 +2158,19 @@ static class VoronoiLab
             Console.WriteLine("Territory provenance: reusing the completed four-variant comparison; candidate B recomputes its source topology.");
         }
 
-        var ownerCodesByTerritory = cells
-            .GroupBy(cell => cell.GetProperty("territoryCode").GetString() ?? "", StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(group => group.Key,
-                group => group.Select(cell => cell.GetProperty("ownerCode").GetString() ?? "")
-                    .Where(code => !string.IsNullOrWhiteSpace(code))
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .OrderBy(code => code, StringComparer.Ordinal)
-                    .ToArray(),
-                StringComparer.OrdinalIgnoreCase);
         var focusedCandidateNetworkAudits = new List<object>();
-        var focusedNetworkCases = exclusiveOverlayOnly
+        var focusedNetworkCases = phase13Qualification
+            ? new (string name, string[] codes)[]
+            {
+                ("serbia-kosovo-exclusive", new[] { "RS", "XK" }),
+                ("norway-svalbard-exclusive", new[] { "NO", "SJ" }),
+                ("british-overseas-exclusive", new[] { "GB", "SH", "IO" }),
+                ("sierra-leone-somalia", new[] { "SL", "SO" }),
+                ("korea-russia-crimea", new[] { "KR", "RU", "XC" }),
+                ("cameroon-douala", new[] { "CM", "NG", "GQ", "TD", "CF", "CG", "GA" }),
+                ("abu-musa-uae-iran", new[] { "AE", "IR" })
+            }
+            : exclusiveOverlayOnly
             ? new (string name, string[] codes)[]
             {
                 ("serbia-kosovo-exclusive", new[] { "RS", "XK" }),
@@ -1970,18 +2184,30 @@ static class VoronoiLab
                 ("korea-russia-crimea", new[] { "KR", "RU", "XC" }),
                 ("cameroon-douala", new[] { "CM", "NG", "GQ", "TD", "CF", "CG", "GA" })
             };
-        var activeCandidateMasks = exclusiveOverlayOnly ? exclusiveCandidateMasks : canonicalCandidateMasks;
+        var activeCandidateMasks = phase13Qualification || exclusiveOverlayOnly
+            ? exclusiveCandidateMasks
+            : canonicalCandidateMasks;
+        var activeTerritoryByCityId = phase13Qualification ? phase13TerritoryByCityId : territoryByCityId;
+        var activeOwnerCodeByCityId = phase13Qualification ? phase13OwnerCodeByCityId : ownerCodeByCityId;
+        var activeOwnerCodesByTerritory = activeTerritoryByCityId
+            .GroupBy(item => item.Value, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key,
+                group => group.Select(item => activeOwnerCodeByCityId.TryGetValue(item.Key, out var owner)
+                        ? owner : item.Value)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .OrderBy(value => value, StringComparer.Ordinal).ToArray(),
+                StringComparer.OrdinalIgnoreCase);
         long[] UncoveredSeedIds(IReadOnlyDictionary<string, Geometry> masks) =>
             cities.Where(city =>
             {
-                var code = territoryByCityId[city.Id];
+                var code = activeTerritoryByCityId[city.Id];
                 return !masks.TryGetValue(code, out var mask) ||
                     !mask.Covers(GeometryFactory.CreatePoint(new Coordinate(city.Lon, city.Lat)));
             }).Select(city => city.Id).OrderBy(id => id).ToArray();
-        var baseCandidateUncoveredSeedIds = exclusiveOverlayOnly
+        var baseCandidateUncoveredSeedIds = exclusiveOverlayOnly || phase13Qualification
             ? UncoveredSeedIds(canonicalCandidateMasks)
             : Array.Empty<long>();
-        var activeCandidateUncoveredSeedIds = exclusiveOverlayOnly
+        var activeCandidateUncoveredSeedIds = exclusiveOverlayOnly || phase13Qualification
             ? UncoveredSeedIds(exclusiveCandidateMasks)
             : Array.Empty<long>();
         var addedUncoveredSeedIds = activeCandidateUncoveredSeedIds.Except(baseCandidateUncoveredSeedIds).ToArray();
@@ -2013,6 +2239,18 @@ static class VoronoiLab
                 AllTerritoriesTopologicallyEqual();
         }
 
+        Phase13InspectionContext? phase13Context = phase13Qualification
+            ? new Phase13InspectionContext(
+                canonicalCandidateMasks,
+                sourceHashes,
+                regionalIslandFeatureAudit,
+                sourceCellEdges,
+                publishedTerritoryAdjacencies,
+                "no-POSTAL + Crimea exclusive from RU + RS/XK, NO/SJ, GB/SH, GB/IO exclusive + Abu Musa to IR (experimental)",
+                exclusiveTerritoryCorrectionDetails,
+                abuMusaCorrectionDetails)
+            : null;
+
         foreach (var testCase in focusedNetworkCases)
         {
             var codes = testCase.codes.ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -2020,13 +2258,13 @@ static class VoronoiLab
                 .Where(item => codes.Contains(item.Key))
                 .ToDictionary(item => item.Key, item => item.Value, StringComparer.OrdinalIgnoreCase);
             var focusedCities = cities.Where(city =>
-                territoryByCityId.TryGetValue(city.Id, out var territoryCode) && codes.Contains(territoryCode)).ToArray();
-            var focusedOwnerCodes = ownerCodesByTerritory
+                activeTerritoryByCityId.TryGetValue(city.Id, out var territoryCode) && codes.Contains(territoryCode)).ToArray();
+            var focusedOwnerCodes = activeOwnerCodesByTerritory
                 .Where(item => codes.Contains(item.Key))
                 .ToDictionary(item => item.Key, item => item.Value, StringComparer.OrdinalIgnoreCase);
             Console.WriteLine($"Candidate B focused case {testCase.name}: {focusedMasks.Count} masks, {focusedCities.Length} cells.");
             var focusedAudit = await ReconstructCandidateTerritoryNetworkAsync(
-                outDir, focusedMasks, focusedCities, territoryByCityId, focusedOwnerCodes,
+                outDir, focusedMasks, focusedCities, activeTerritoryByCityId, focusedOwnerCodes,
                 candidateVariant: null, publishedCellComponentAudit: publishedCellComponentAudit,
                 auditLabel: testCase.name, completedFocusedAudits: focusedCandidateNetworkAudits);
             focusedCandidateNetworkAudits.Add(focusedAudit);
@@ -2040,9 +2278,27 @@ static class VoronoiLab
         object candidateNetworkReconstruction;
         if (focusedCandidateNetworkAudits.Count == focusedNetworkCases.Length &&
             focusedCandidateNetworkAudits.All(CandidateNetworkAuditPassed) &&
-            (!exclusiveOverlayOnly || addedUncoveredSeedIds.Length == 0))
+            (!(exclusiveOverlayOnly || phase13Qualification) || addedUncoveredSeedIds.Length == 0))
         {
-            var networkVariant = exclusiveOverlayOnly
+            var networkVariant = phase13Qualification
+                ? new
+                {
+                    variant = "no-POSTAL-Crimea-exclusive-separate-territories-Abu-Musa-IR-experimental",
+                    parentVariant = "no-POSTAL-plus-Crimea-exclusive-from-RU",
+                    parentRunId = 48908897465L,
+                    parentArtifactId = 16587773230L,
+                    exclusiveTerritoryCorrections = exclusiveTerritoryCorrectionDetails,
+                    abuMusaCorrection = abuMusaCorrectionDetails,
+                    baseUncoveredCitySeedCount = baseCandidateUncoveredSeedIds.Length,
+                    correctedUncoveredCitySeedCount = activeCandidateUncoveredSeedIds.Length,
+                    addedUncoveredCitySeedCount = addedUncoveredSeedIds.Length,
+                    addedUncoveredCitySeedIds = addedUncoveredSeedIds,
+                    resolvedUncoveredCitySeedCount = resolvedUncoveredSeedIds.Length,
+                    resolvedUncoveredCitySeedIds = resolvedUncoveredSeedIds,
+                    passedNewCitySeedCoverageGate = addedUncoveredSeedIds.Length == 0,
+                    adoptionStatus = "experimental-only; requires Jérôme review"
+                }
+                : exclusiveOverlayOnly
                 ? new
                 {
                     variant = "no-POSTAL-Crimea-plus-separate-territory-exclusivity",
@@ -2059,17 +2315,21 @@ static class VoronoiLab
                 }
                 : candidateVariantSummary;
             candidateNetworkReconstruction = await ReconstructCandidateTerritoryNetworkAsync(
-                outDir, activeCandidateMasks, cities, territoryByCityId, ownerCodesByTerritory,
+                outDir, activeCandidateMasks, cities, activeTerritoryByCityId, activeOwnerCodesByTerritory,
                 networkVariant, publishedCellComponentAudit,
-                auditLabel: exclusiveOverlayOnly ? "world-separate-territory-exclusivity" : "world",
-                completedFocusedAudits: focusedCandidateNetworkAudits);
+                auditLabel: phase13Qualification ? "world-phase13-geographic-qualification" :
+                    exclusiveOverlayOnly ? "world-separate-territory-exclusivity" : "world",
+                completedFocusedAudits: focusedCandidateNetworkAudits,
+                phase13Context: phase13Context,
+                phase13OwnerCodeByCityId: phase13Qualification ? phase13OwnerCodeByCityId : null,
+                phase13TotalTimer: phase13Qualification ? total : null);
         }
         else
         {
             candidateNetworkReconstruction = new
             {
                 status = "skipped",
-                reason = exclusiveOverlayOnly && addedUncoveredSeedIds.Length > 0
+                reason = (exclusiveOverlayOnly || phase13Qualification) && addedUncoveredSeedIds.Length > 0
                     ? "The experimental exclusivity overlay places previously covered source-city seeds outside their territory masks; global B reconstruction is withheld pending geographic/code review."
                     : "At least one focused candidate-network case did not pass the topology gate.",
                 publishedGraphModified = false
@@ -2080,7 +2340,8 @@ static class VoronoiLab
         {
             schemaVersion = 4,
             generatedAtUtc = DateTime.UtcNow,
-            experimentMode = exclusiveOverlayOnly ? "separate-territory-exclusivity-experiment" : "base-candidate-provenance-and-network",
+            experimentMode = phase13Qualification ? "phase13-geographic-qualification" :
+                exclusiveOverlayOnly ? "separate-territory-exclusivity-experiment" : "base-candidate-provenance-and-network",
             provenanceScope = "Natural Earth master files whose latest path commits at the audit date were 2022 commits; hashes are recorded for the fetched source bytes. Historical inputs were not pinned by the original generator.",
             historicalStaticSourceCommits = new
             {
@@ -2102,7 +2363,7 @@ static class VoronoiLab
             variants,
             publishedCellComponentAudit,
             focusedCandidateNetworkReconstructions = focusedCandidateNetworkAudits,
-            exclusiveTerritoryOverlay = exclusiveOverlayOnly
+            exclusiveTerritoryOverlay = exclusiveOverlayOnly || phase13Qualification
                 ? new
                 {
                     parentVariant = "no-POSTAL-plus-Crimea-exclusive-from-RU",
@@ -2118,6 +2379,39 @@ static class VoronoiLab
                     passedNewCitySeedCoverageGate = addedUncoveredSeedIds.Length == 0
                 }
                 : null,
+            phase13Qualification = phase13Qualification ? new
+            {
+                experimentalOnly = true,
+                publishedGraphModified = false,
+                maskVariant = "no-POSTAL + Crimea exclusive from RU + RS/XK, NO/SJ, GB/SH, GB/IO exclusive + Abu Musa island geometry assigned to IR",
+                exclusiveTerritoryCorrections = exclusiveTerritoryCorrectionDetails,
+                abuMusaCorrection = abuMusaCorrectionDetails,
+                territoryCodeResolution = new
+                {
+                    featureCodeFields = new[] { "ISO_A2", "ISO_A2_EH", "WB_A2" },
+                    postalFallbackEnabled = false,
+                    codePrecedence = "first nonempty approved code in ISO_A2, ISO_A2_EH, WB_A2 order; POSTAL is excluded",
+                    explicitNonIsoMappings = new[]
+                    {
+                        new { naturalEarthAdm0A3 = "TWN", territoryCode = "TW" },
+                        new { naturalEarthAdm0A3 = "KOS", territoryCode = "XK" }
+                    },
+                    explicitNameMappings = TerritoryNameAliases.Select(pair => new
+                    {
+                        territoryCode = pair.Key, acceptedNaturalEarthNames = pair.Value
+                    }).ToArray(),
+                    specialGeographicOverrides = new[]
+                    {
+                        new { sourceFeature = "Natural Earth disputed area named Crimea", territoryCode = "XC" },
+                        new { sourceFeature = "Natural Earth disputed area for Western Sahara", territoryCode = "EH" }
+                    },
+                    namesRequireExplicitAlias = true
+                },
+                postalOnlyFeatureAudit,
+                sourceHashes,
+                regionalNaturalEarthFeatures = regionalIslandFeatureAudit,
+                unresolvedProvenanceLimit = "Published graph archives predate the pinned source-hash audit; historical generator input bytes are not available in this repository, so the exact first release containing each source anomaly cannot be established from available artifacts."
+            } : null,
             canonicalCandidateNetworkReconstruction = candidateNetworkReconstruction,
             matchedFocusedFeatures = targetFeatureAudit,
             sourceReadMilliseconds = sourceRead.ElapsedMilliseconds,
@@ -2143,7 +2437,10 @@ static class VoronoiLab
         object? candidateVariant,
         object? publishedCellComponentAudit,
         string auditLabel,
-        List<object> completedFocusedAudits)
+        List<object> completedFocusedAudits,
+        Phase13InspectionContext? phase13Context = null,
+        IReadOnlyDictionary<long, string>? phase13OwnerCodeByCityId = null,
+        Stopwatch? phase13TotalTimer = null)
     {
         var total = Stopwatch.StartNew();
         var outputPath = Path.Combine(outDir, "global-frontier-territory-source-provenance.json");
@@ -2172,6 +2469,8 @@ static class VoronoiLab
             await File.WriteAllTextAsync(outputPath,
                 JsonSerializer.Serialize(snapshot, new JsonSerializerOptions { WriteIndented = true }));
             Console.WriteLine($"Candidate B checkpoint: {checkpointStage}, elapsed={total.Elapsed.TotalSeconds:F1}s.");
+            if (phase13TotalTimer is not null && phase13TotalTimer.Elapsed > TimeSpan.FromMinutes(19))
+                throw new TimeoutException($"Phase 1.3 time budget reached during candidate B {checkpointStage}; provenance checkpoint saved.");
         }
 
         Geometry CandidateUnion(IEnumerable<Geometry> geometries)
@@ -2648,6 +2947,27 @@ static class VoronoiLab
 
             var outputOverlaps = PositiveAreaOverlaps(rebuilt);
             var candidateOutputValidationMilliseconds = phase.ElapsedMilliseconds;
+            object? phase13InspectionArtifacts = null;
+            if (phase13Context is not null)
+            {
+                stage = "phase13-cell-regeneration-and-viewer-export";
+                await SaveCheckpoint("phase13-cell-regeneration-and-viewer-export-started", new
+                {
+                    sourceCellCount = cities.Count,
+                    rebuiltTerritoryCount = rebuilt.Count,
+                    sourceHashes = phase13Context.SourceHashes,
+                    processWorkingSetBytes = Process.GetCurrentProcess().WorkingSet64
+                });
+                phase13InspectionArtifacts = await WritePhase13InspectionArtifactsAsync(
+                    outDir, masks, rebuilt, phase13Context.BaselineMasks, cities,
+                    territoryByCityId, phase13OwnerCodeByCityId ?? territoryByCityId,
+                    phase13Context.SourceEdges, phase13Context.PublishedTerritoryAdjacencies,
+                    phase13Context.Variant, phase13Context.SourceHashes,
+                    phase13Context.RegionalNaturalEarthFeatures,
+                    phase13Context.ExclusiveTerritoryCorrections,
+                    phase13Context.AbuMusaCorrection,
+                    phase13TotalTimer);
+            }
             var resultSummary = new
             {
                 schemaVersion = 1, status = "completed",
@@ -2704,6 +3024,7 @@ static class VoronoiLab
                 totalTerritoryGainedAreaKm2 = gainedAreaKm2Total,
                 totalTerritoryLostAreaKm2 = lostAreaKm2Total,
                 territories = perTerritory,
+                phase13InspectionArtifacts,
                 phaseDurationsMilliseconds = new
                 {
                     sourceTopologyMilliseconds, contourExtractionMilliseconds, nodingAndDissolutionMilliseconds,
@@ -2793,7 +3114,7 @@ static class VoronoiLab
     static IEnumerable<string> ReadTerritoryCodes(
         JsonElement properties,
         IReadOnlySet<string> wanted,
-        bool allowPostalFallback = true)
+        bool allowPostalFallback = false)
     {
         var direct = ReadIso2(properties, allowPostalFallback);
         if (direct is not null && wanted.Contains(direct))
@@ -2834,7 +3155,7 @@ static class VoronoiLab
         }
     }
 
-    static string? ReadIso2(JsonElement properties, bool allowPostalFallback = true)
+    static string? ReadIso2(JsonElement properties, bool allowPostalFallback = false)
     {
         var keys = allowPostalFallback
             ? new[] { "ISO_A2", "ISO_A2_EH", "WB_A2", "POSTAL" }

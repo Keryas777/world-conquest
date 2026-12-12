@@ -5,6 +5,7 @@ const path = require('node:path');
 const { webkit, devices } = require('playwright');
 
 const root = path.resolve('data/generated/global-frontier-preview');
+const phase13 = fs.existsSync(path.join(root, 'global-frontier-inspection-manifest.json'));
 const mime = new Map([
   ['.html', 'text/html; charset=utf-8'],
   ['.json', 'application/json; charset=utf-8'],
@@ -12,7 +13,18 @@ const mime = new Map([
 ]);
 
 async function main() {
-  for (const file of [
+  const requiredFiles = phase13 ? [
+    'index.html',
+    'phase13-standalone.html',
+    'voronoi-graph.json',
+    'global-frontier-inspection-manifest.json',
+    'global-frontier-inspection-territories.geojson',
+    'global-frontier-inspection-topology.geojson',
+    'global-frontier-inspection-diagnostics.geojson',
+    'global-frontier-experimental-voronoi-graph.json',
+    'global-frontier-city-mask-inventory-before.json',
+    'global-frontier-city-mask-inventory.json'
+  ] : [
     'index.html',
     'voronoi-graph.json',
     'global-frontier-results.json',
@@ -21,30 +33,49 @@ async function main() {
     'global-frontier-reconstruction-ref40.geojson',
     'global-frontier-reconstruction-ref85.geojson',
     'global-frontier-reconstruction-protected.geojson'
-  ]) assert.ok(fs.existsSync(path.join(root, file)), `Missing preview file ${file}`);
+  ];
+  for (const file of requiredFiles) assert.ok(fs.existsSync(path.join(root, file)), `Missing preview file ${file}`);
 
   const graph = JSON.parse(fs.readFileSync(path.join(root, 'voronoi-graph.json'), 'utf8'));
-  const screening = JSON.parse(fs.readFileSync(path.join(root, 'global-frontier-results.json'), 'utf8'));
-  const reconstruction = JSON.parse(fs.readFileSync(path.join(root, 'global-frontier-reconstruction-summary.json'), 'utf8'));
-  assert.equal(graph.cells.length, reconstruction.source.cellCount, 'Source graph and reconstruction summary must agree on cell count');
-  assert.equal(reconstruction.junctions.belgiumLuxembourgReference.detected, true,
-    'Worldwide junction detection must retain the validated Belgium–Luxembourg case');
-  assert.equal(reconstruction.junctions.belgiumLuxembourgReference.matchingCandidate.fusionCandidate, true,
-    'Repeated opposite-side transverse incidence must classify the validated Belgium–Luxembourg case as a candidate');
-  assert.ok(Array.isArray(reconstruction.junctions.belgiumLuxembourgReference.matchingCandidate.proposedCommonBorderPoint),
-    'A candidate must include a common point projected onto the original border');
-  assert.equal(reconstruction.junctions.fusionAppliedCount, 0,
-    'Potential fusion candidates must not be applied without a passing incident-cell rebuild');
-  assert.ok(reconstruction.junctions.potentialRedundantPairCount < reconstruction.junctions.detectedNearbyCandidateCount,
-    'The incidence classifier must preserve some close but topologically distinct pairs');
-  assert.equal(reconstruction.junctions.potentialRedundantPairCount + reconstruction.junctions.preservedDistinctPairCount,
-    reconstruction.junctions.detectedNearbyCandidateCount,
-    'Every nearby junction pair must be classified exactly once');
-  assert.ok(screening.pairs.some(pair => pair.key === 'BE-LU' && pair.nearbyFusionCandidates.some(candidate =>
-    candidate.fusionCandidate && candidate.classification === 'repeated-opposite-transverse-incidence')),
-  'The global candidate viewer must expose the classified Belgium–Luxembourg pair');
+  if (!phase13) {
+    const screening = JSON.parse(fs.readFileSync(path.join(root, 'global-frontier-results.json'), 'utf8'));
+    const reconstruction = JSON.parse(fs.readFileSync(path.join(root, 'global-frontier-reconstruction-summary.json'), 'utf8'));
+    assert.equal(graph.cells.length, reconstruction.source.cellCount, 'Source graph and reconstruction summary must agree on cell count');
+    assert.equal(reconstruction.junctions.belgiumLuxembourgReference.detected, true,
+      'Worldwide junction detection must retain the validated Belgium–Luxembourg case');
+    assert.equal(reconstruction.junctions.belgiumLuxembourgReference.matchingCandidate.fusionCandidate, true,
+      'Repeated opposite-side transverse incidence must classify the validated Belgium–Luxembourg case as a candidate');
+    assert.ok(Array.isArray(reconstruction.junctions.belgiumLuxembourgReference.matchingCandidate.proposedCommonBorderPoint),
+      'A candidate must include a common point projected onto the original border');
+    assert.equal(reconstruction.junctions.fusionAppliedCount, 0,
+      'Potential fusion candidates must not be applied without a passing incident-cell rebuild');
+    assert.ok(reconstruction.junctions.potentialRedundantPairCount < reconstruction.junctions.detectedNearbyCandidateCount,
+      'The incidence classifier must preserve some close but topologically distinct pairs');
+    assert.equal(reconstruction.junctions.potentialRedundantPairCount + reconstruction.junctions.preservedDistinctPairCount,
+      reconstruction.junctions.detectedNearbyCandidateCount,
+      'Every nearby junction pair must be classified exactly once');
+    assert.ok(screening.pairs.some(pair => pair.key === 'BE-LU' && pair.nearbyFusionCandidates.some(candidate =>
+      candidate.fusionCandidate && candidate.classification === 'repeated-opposite-transverse-incidence')),
+    'The global candidate viewer must expose the classified Belgium–Luxembourg pair');
+  } else {
+    const manifest = JSON.parse(fs.readFileSync(path.join(root, 'global-frontier-inspection-manifest.json'), 'utf8'));
+    const experimental = JSON.parse(fs.readFileSync(path.join(root, 'global-frontier-experimental-voronoi-graph.json'), 'utf8'));
+    const before = JSON.parse(fs.readFileSync(path.join(root, 'global-frontier-city-mask-inventory-before.json'), 'utf8'));
+    const after = JSON.parse(fs.readFileSync(path.join(root, 'global-frontier-city-mask-inventory.json'), 'utf8'));
+    assert.equal(graph.cells.length, 9895, 'Published graph should contain all 9,895 cities');
+    assert.equal(manifest.experimentalCellGraph.actualCells, 9895, 'C# regeneration should account for all 9,895 cities');
+    assert.equal(manifest.territoryReconstruction.reconstructedTerritories, 243, 'C# method B should reconstruct all territories');
+    assert.equal(manifest.experimentalCellGraph.actualTerritories, 243, 'Experimental graph should preserve all territories');
+    assert.equal(new Set(experimental.cells.map(cell => cell.id)).size, 9895, 'Experimental graph should preserve unique city ids');
+    assert.equal(before.cities.length, manifest.cityMaskInventory.beforeTotal, 'Before-inventory count should match its manifest');
+    assert.equal(before.cities.length, 373, 'The reference audit should inventory all 373 previously identified off-mask cities');
+    assert.equal(after.cities.length, manifest.cityMaskInventory.total, 'After-inventory count should match its manifest');
+    assert.ok(before.cities.every(city => Number.isFinite(city.distanceMeters) && Array.isArray(city.nearestPointOnExpectedMask)),
+      'Every outside-mask city should have a metric distance and nearest mask point');
+    assert.ok(manifest.sourceHashes.length >= 5, 'Source datasets should be SHA-256 recorded');
+  }
   const sourceById = new Map(graph.cells.map(cell => [cell.id, cell]));
-  for (const method of ['adaptive', 'ref40', 'ref85', 'protected']) {
+  for (const method of phase13 ? [] : ['adaptive', 'ref40', 'ref85', 'protected']) {
     const collection = JSON.parse(fs.readFileSync(path.join(root, `global-frontier-reconstruction-${method}.geojson`), 'utf8'));
     assert.equal(collection.metadata.method, method, `${method} output must identify its method`);
     assert.equal(typeof collection.metadata.topologyValidated, 'boolean', `${method} must publish its topology status`);
@@ -98,35 +129,75 @@ async function main() {
     const context = await browser.newContext({ ...devices['iPhone 13'], locale: 'fr-FR' });
     const page = await context.newPage();
     const errors = [];
+    const dataRequests = [];
     page.on('pageerror', error => errors.push(error.message));
+    page.on('request', request => { if (/\.(json|geojson)(?:\?|$)/i.test(request.url())) dataRequests.push(request.url()); });
     const base = `http://127.0.0.1:${server.address().port}`;
-    await page.goto(`${base}/index.html`);
+    await page.goto(`${base}/${phase13 ? 'phase13-standalone.html' : 'index.html'}`);
     await page.waitForFunction(() => document.querySelector('#status')?.textContent.includes('cellules source'));
-    await page.waitForFunction(() => document.querySelectorAll('#anomaly option').length > 1);
+    if (!phase13) await page.waitForFunction(() => document.querySelectorAll('#anomaly option').length > 1);
 
-    for (const selector of ['#world', '#pair', '#anomaly', '#reconstruct', '#plus', '#minus', '#fit'])
+    for (const selector of phase13
+      ? ['#world', '#phase13Toggle', '#plus', '#minus', '#fit']
+      : ['#world', '#pair', '#anomaly', '#reconstruct', '#plus', '#minus', '#fit'])
       assert.ok(await page.locator(selector).isVisible(), `Mobile control ${selector} must be visible`);
-    for (const method of ['#ref40', '#ref85', '#protected', '#adaptive']) {
+    for (const method of phase13 ? [] : ['#ref40', '#ref85', '#protected', '#adaptive']) {
       await page.locator(method).scrollIntoViewIfNeeded();
       await page.locator(method).click();
       assert.ok(await page.locator(method).evaluate(element => element.classList.contains('active')));
     }
 
-    await page.locator('#reconstruct').scrollIntoViewIfNeeded();
-    await page.locator('#reconstruct').click();
-    await page.waitForFunction(() => document.querySelector('#status')?.textContent.includes('Cellules adaptive'));
-    assert.match(await page.locator('#details').innerText(), /9.?895 cellules/);
-    assert.match(await page.locator('#details').innerText(), /Reconstruction non validée|Contrôles topologiques réussis/);
-    assert.equal(await page.locator('#reconstruct').getAttribute('aria-pressed'), 'true');
-    for (const method of ['adaptive', 'ref40', 'ref85', 'protected']) {
-      if (method !== 'adaptive') await page.locator(`#${method}`).click();
-      await page.waitForFunction(expected => document.querySelector('#status')?.textContent.includes(`Cellules ${expected}`), method);
-      assert.match(await page.locator('#status').innerText(), /9.?895 cellules/);
-      assert.match(await page.locator('#status').innerText(), /repli source|topologie non validée|topologie validée/);
-      assert.match(await page.locator('#details').innerText(), /Cellules expérimentales/);
+    if (phase13) {
+      await page.locator('#phase13Toggle').scrollIntoViewIfNeeded();
+      await page.locator('#phase13Toggle').click();
+      await page.waitForFunction(() => !document.querySelector('#phase13Panel')?.classList.contains('hidden'));
+      await page.waitForFunction(() => document.querySelector('#phase13Metadata')?.textContent.includes('9895 cellules'));
+      assert.match(await page.locator('#phase13Metadata').innerText(), /SHA .*·.*243\/243 territoires égaux/);
+      await page.locator('#phaseSearch').fill('2232593');
+      await page.locator('#phaseSearch').press('Enter');
+      await page.waitForFunction(() => document.querySelector('#phase13Result')?.textContent.includes('GeoNames 2232593'));
+      assert.match(await page.locator('#phase13Result').innerText(), /Douala/);
+      assert.match(await page.locator('#phase13Result').innerText(), /territoire CM/);
+      await page.locator('#phaseSearch').fill('400747');
+      await page.locator('#phaseSearch').press('Enter');
+      await page.waitForFunction(() => document.querySelector('#phase13Result')?.textContent.includes('GeoNames 400747'));
+      assert.match(await page.locator('#phase13Result').innerText(), /Abū Mūsá|Abu Musa/i);
+      assert.match(await page.locator('#phase13Result').innerText(), /territoryCode AE → IR/);
+      assert.match(await page.locator('#phase13Result').innerText(), /ownerCode AE → AE/);
+      await page.locator('#phaseSearch').fill('AE');
+      await page.locator('#phaseSearch').press('Enter');
+      await page.waitForFunction(() => document.querySelector('#phase13Result')?.textContent.includes('Masque AE'));
+      await page.locator('[data-phase-shortcut="abu"]').click();
+      const cityOutsideCategory = page.locator('#phaseCategory option[value="city-outside-mask"]');
+      if (await cityOutsideCategory.count()) await page.locator('#phaseCategory').selectOption('city-outside-mask');
+      const highSeverity = page.locator('#phaseSeverity option[value="high"]');
+      if (await highSeverity.count()) await page.locator('#phaseSeverity').selectOption('high');
+      const adjacency = page.locator('#phaseAdjacency option').nth(1);
+      if (await adjacency.count()) await page.locator('#phaseAdjacency').selectOption(await adjacency.getAttribute('value'));
+      await page.locator('[data-phase-layer="cells"]').check();
+      await page.waitForFunction(() => document.querySelector('canvas')?.dataset.phaseCellCount === '9895');
+      assert.match(await page.locator('#phase13Result').innerText(), /9895 cellules|GeoNames 2232593/);
+      assert.deepEqual(dataRequests, [], 'Standalone iPhone preview should embed its C# and source graph data without sibling-file requests');
+      await page.locator('[data-phase-layer="cells"]').uncheck();
+      await page.locator('#phaseShortcuts [data-phase-shortcut="all373"]').click();
+      assert.equal(await page.locator('[data-phase-layer="cities"]').isChecked(), true);
+    } else {
+      await page.locator('#reconstruct').scrollIntoViewIfNeeded();
+      await page.locator('#reconstruct').click();
+      await page.waitForFunction(() => document.querySelector('#status')?.textContent.includes('Cellules adaptive'));
+      assert.match(await page.locator('#details').innerText(), /9.?895 cellules/);
+      assert.match(await page.locator('#details').innerText(), /Reconstruction non validée|Contrôles topologiques réussis/);
+      assert.equal(await page.locator('#reconstruct').getAttribute('aria-pressed'), 'true');
+      for (const method of ['adaptive', 'ref40', 'ref85', 'protected']) {
+        if (method !== 'adaptive') await page.locator(`#${method}`).click();
+        await page.waitForFunction(expected => document.querySelector('#status')?.textContent.includes(`Cellules ${expected}`), method);
+        assert.match(await page.locator('#status').innerText(), /9.?895 cellules/);
+        assert.match(await page.locator('#status').innerText(), /repli source|topologie non validée|topologie validée/);
+        assert.match(await page.locator('#details').innerText(), /Cellules expérimentales/);
+      }
+      await page.locator('#adaptive').click();
+      await page.waitForFunction(() => document.querySelector('#status')?.textContent.includes('Cellules adaptive'));
     }
-    await page.locator('#adaptive').click();
-    await page.waitForFunction(() => document.querySelector('#status')?.textContent.includes('Cellules adaptive'));
 
     await page.locator('#plus').click();
     await page.locator('#minus').click();
@@ -153,7 +224,9 @@ async function main() {
     assert.ok(Number(await canvas.getAttribute('data-pan-count')) > 0, 'Mobile pan handler must run');
     assert.deepEqual(errors, [], `Browser errors: ${errors.join('; ')}`);
     await context.close();
-    process.stdout.write('Playwright WebKit mobile passed: original map, four modes, adaptive reconstructed cells, anomaly list, zoom controls, pan/pinch pointer handlers, and no page errors.\n');
+    process.stdout.write(phase13
+      ? 'Playwright WebKit mobile passed: Phase 1.3 C# data layers, metadata, GeoNames search, Douala, Abu Musa shortcut, anomaly filters, adjacency review, regenerated cells, zoom controls, pan/pinch, and no page errors.\n'
+      : 'Playwright WebKit mobile passed: original map, four modes, adaptive reconstructed cells, anomaly list, zoom controls, pan/pinch pointer handlers, and no page errors.\n');
   } finally {
     if (browser) await browser.close();
     await new Promise(resolve => server.close(resolve));
