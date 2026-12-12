@@ -75,7 +75,7 @@ async function main() {
     assert.equal(inputManifest.geometryCoordinateDecimals, 9, 'Input manifest should pin the Phase 1.3 coordinate precision');
     assert.equal(manifest.territoryReconstruction.reconstructedTerritories, 243, 'C# method B should reconstruct all territories');
     assert.equal(manifest.experimentalCellGraph.actualTerritories, 243, 'Experimental graph should preserve all territories');
-    assert.equal(inputManifest.calculationVersion, 'method-b-phase13-v3', 'Viewer data must use the resumable single-pass coverage export pipeline');
+    assert.equal(inputManifest.calculationVersion, 'method-b-phase13-v4', 'Viewer data must use the resumable single-pass coverage export pipeline');
     assert.equal(cellCoverage.metadata.status, 'stage-complete', 'Per-territory coverage results must be persisted as a completed checkpoint');
     assert.equal(cellCoverage.metadata.stage, 'per-territory-cell-coverage-complete');
     assert.equal(cellCoverage.metadata.variant, manifest.variant, 'Coverage checkpoint must match the qualification variant');
