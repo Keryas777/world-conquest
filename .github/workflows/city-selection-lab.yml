@@ -155,7 +155,13 @@ jobs:
         shell: bash
         run: |
           mkdir -p data/generated/city-selection
-          for name in global-frontier-inspection-cell-coverage.progress.ndjson global-frontier-inspection-cell-coverage.progress.json; do
+          for name in \
+            global-frontier-inspection-cell-coverage.progress.ndjson \
+            global-frontier-inspection-cell-coverage.progress.json \
+            global-frontier-inspection-world-cell-gain-residual.wkb \
+            global-frontier-inspection-world-cell-gain-residual.json \
+            global-frontier-inspection-world-cell-loss-residual.wkb \
+            global-frontier-inspection-world-cell-loss-residual.json; do
             if [[ -f "/tmp/wc-phase13-prior-partial/${name}" ]]; then
               cp "/tmp/wc-phase13-prior-partial/${name}" data/generated/city-selection/
             fi

@@ -1,12 +1,17 @@
 using System.Diagnostics;
+using System.Buffers.Binary;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using NetTopologySuite.Geometries;
+using NetTopologySuite.Geometries.Utilities;
 using NetTopologySuite.Index.Strtree;
 using NetTopologySuite.Operation.Distance;
+using NetTopologySuite.Operation.Overlay;
+using NetTopologySuite.Operation.OverlayNG;
 using NetTopologySuite.Operation.Union;
+using NetTopologySuite.Precision;
 
 static partial class VoronoiLab
 {
@@ -70,6 +75,10 @@ static partial class VoronoiLab
             Environment.GetEnvironmentVariable("GITHUB_SHA") ?? "local-unpinned";
         const string calculationVersion = "method-b-phase13-v4";
         const int phase13GeoJsonCoordinateDecimals = 9;
+        const string worldResidualCacheVersion = "phase13-world-residual-overlay-v1";
+        long phase13RobustDifferenceFallbackCount = 0;
+        long phase13PrecisionReducedDifferenceFallbackCount = 0;
+        long phase13PrecisionReducedDifferenceRetryCount = 0;
         void AtomicWrite(string path, string contents)
         {
             var temporaryPath = path + ".tmp";
@@ -80,6 +89,133 @@ static partial class VoronoiLab
         {
             using var stream = File.OpenRead(path);
             return Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
+        }
+        string GeometrySha256(Geometry geometry)
+        {
+            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            void AppendInt32(int value)
+            {
+                Span<byte> bytes = stackalloc byte[sizeof(int)];
+                BinaryPrimitives.WriteInt32LittleEndian(bytes, value);
+                hash.AppendData(bytes);
+            }
+            void AppendDouble(double value)
+            {
+                Span<byte> bytes = stackalloc byte[sizeof(long)];
+                BinaryPrimitives.WriteInt64LittleEndian(bytes, BitConverter.DoubleToInt64Bits(value));
+                hash.AppendData(bytes);
+            }
+            void AppendLine(LineString line)
+            {
+                var sequence = line.CoordinateSequence;
+                AppendInt32(sequence.Count);
+                for (var index = 0; index < sequence.Count; index++)
+                {
+                    AppendDouble(sequence.GetX(index));
+                    AppendDouble(sequence.GetY(index));
+                }
+            }
+            void AppendGeometry(Geometry item)
+            {
+                var type = Encoding.UTF8.GetBytes(item.GeometryType);
+                AppendInt32(type.Length);
+                hash.AppendData(type);
+                AppendInt32(item.SRID);
+                if (item is Polygon polygon)
+                {
+                    AppendLine(polygon.ExteriorRing);
+                    AppendInt32(polygon.NumInteriorRings);
+                    for (var index = 0; index < polygon.NumInteriorRings; index++)
+                        AppendLine(polygon.GetInteriorRingN(index));
+                }
+                else if (item is GeometryCollection collection)
+                {
+                    AppendInt32(collection.NumGeometries);
+                    for (var index = 0; index < collection.NumGeometries; index++)
+                        AppendGeometry(collection.GetGeometryN(index));
+                }
+                else if (item is LineString line)
+                {
+                    AppendLine(line);
+                }
+                else if (item is Point point)
+                {
+                    if (!point.IsEmpty)
+                    {
+                        AppendDouble(point.X);
+                        AppendDouble(point.Y);
+                    }
+                }
+                else if (!item.IsEmpty)
+                {
+                    throw new NotSupportedException($"Unsupported geometry type for Phase 1.3 cache fingerprint: {item.GeometryType}.");
+                }
+            }
+            AppendGeometry(geometry);
+            return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
+        }
+        byte[] GeometryWkb(Geometry geometry) => new NetTopologySuite.IO.WKBWriter().Write(geometry);
+        string WorldResidualInputSha256(Geometry left, Geometry right)
+        {
+            var input = string.Join("\n", worldResidualCacheVersion, variant, graphSha256,
+                JsonSerializer.Serialize(sourceHashes), GeometrySha256(left), GeometrySha256(right));
+            return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(input))).ToLowerInvariant();
+        }
+        async Task<Geometry?> TryLoadWorldResidualAsync(string cacheName, Geometry left, Geometry right, string inputSha256)
+        {
+            var geometryPath = Path.Combine(outDir, cacheName + ".wkb");
+            var metadataPath = Path.Combine(outDir, cacheName + ".json");
+            if (!File.Exists(geometryPath) || !File.Exists(metadataPath)) return null;
+            try
+            {
+                using var metadata = JsonDocument.Parse(await File.ReadAllTextAsync(metadataPath));
+                var root = metadata.RootElement;
+                if (root.GetProperty("schema").GetString() != "world-conquest.phase13-world-residual-cache.v1" ||
+                    root.GetProperty("status").GetString() != "complete" ||
+                    root.GetProperty("cacheVersion").GetString() != worldResidualCacheVersion ||
+                    root.GetProperty("calculationVersion").GetString() != calculationVersion ||
+                    root.GetProperty("variant").GetString() != variant ||
+                    root.GetProperty("sourceGraphSha256").GetString() != graphSha256 ||
+                    root.GetProperty("inputSha256").GetString() != inputSha256 ||
+                    root.GetProperty("geometrySha256").GetString() != ComputeFileSha256(geometryPath))
+                    return null;
+                var geometry = new NetTopologySuite.IO.WKBReader(left.Factory).Read(await File.ReadAllBytesAsync(geometryPath));
+                return geometry.IsValid ? geometry : null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+        async Task PersistWorldResidualAsync(string cacheName, string stage, Geometry left, Geometry right, Geometry result, string inputSha256)
+        {
+            var geometryPath = Path.Combine(outDir, cacheName + ".wkb");
+            var metadataPath = Path.Combine(outDir, cacheName + ".json");
+            var temporaryGeometryPath = geometryPath + ".tmp";
+            var geometryBytes = GeometryWkb(result);
+            await File.WriteAllBytesAsync(temporaryGeometryPath, geometryBytes);
+            File.Move(temporaryGeometryPath, geometryPath, overwrite: true);
+            var metadata = new
+            {
+                schema = "world-conquest.phase13-world-residual-cache.v1",
+                status = "complete",
+                stage,
+                cacheVersion = worldResidualCacheVersion,
+                calculationVersion,
+                branchSha,
+                variant,
+                sourceGraphSha256 = graphSha256,
+                sourceHashes,
+                inputSha256,
+                leftGeometrySha256 = GeometrySha256(left),
+                rightGeometrySha256 = GeometrySha256(right),
+                geometrySha256 = Convert.ToHexString(SHA256.HashData(geometryBytes)).ToLowerInvariant(),
+                geometryBytes = geometryBytes.Length,
+                geometryIsValid = result.IsValid,
+                geometryAreaKm2 = GeometryAreaKm2(result),
+                generatedAtUtc = DateTime.UtcNow
+            };
+            await AtomicWriteAsync(metadataPath, JsonSerializer.Serialize(metadata, new JsonSerializerOptions { WriteIndented = true }));
         }
         async Task AtomicWriteAsync(string path, string contents)
         {
@@ -1771,6 +1907,9 @@ static partial class VoronoiLab
             cellOverlapIntersectionExceptionCount
         });
         var cellCoverageDifferenceTimer = Stopwatch.StartNew();
+        var robustDifferenceCountAtWorldCoverageStart = phase13RobustDifferenceFallbackCount;
+        var precisionDifferenceCountAtWorldCoverageStart = phase13PrecisionReducedDifferenceFallbackCount;
+        var precisionRetryCountAtWorldCoverageStart = phase13PrecisionReducedDifferenceRetryCount;
         var sourceMaskPositiveAreaOverlapPairCount = topologyContext.SourceOverlapGeometries.Count;
         var worldCoverageDifferenceFallbackReasons = new List<string>();
         if (sourceMaskPositiveAreaOverlapPairCount > 0)
@@ -1854,21 +1993,79 @@ static partial class VoronoiLab
             await SaveCheckpoint("world-cell-coverage-global-residual-correction-started", new
             {
                 sourceMaskUnionComponentCount = CountPolygonParts(sourceMaskUnion),
-                generatedCellUnionComponentCount = CountPolygonParts(generatedCellUnion)
+                generatedCellUnionComponentCount = CountPolygonParts(generatedCellUnion),
+                gainUnionComponentCount = CountPolygonParts(territorialGainUnion),
+                lossUnionComponentCount = CountPolygonParts(territorialLossUnion)
             });
-            maskWorldGain = territorialGainUnion.IsEmpty
+            var gainCacheName = "global-frontier-inspection-world-cell-gain-residual";
+            var gainInputSha256 = WorldResidualInputSha256(territorialGainUnion, sourceMaskUnion);
+            await SaveCheckpoint("world-cell-coverage-gain-residual-started", new
+            {
+                leftComponentCount = CountPolygonParts(territorialGainUnion),
+                rightComponentCount = CountPolygonParts(sourceMaskUnion),
+                inputSha256 = gainInputSha256,
+                cacheGeometry = gainCacheName + ".wkb"
+            });
+            var cachedGain = await TryLoadWorldResidualAsync(gainCacheName, territorialGainUnion, sourceMaskUnion, gainInputSha256);
+            var gainCacheReused = cachedGain is not null;
+            maskWorldGain = cachedGain ?? (territorialGainUnion.IsEmpty
                 ? GeometryFactory.CreatePolygon()
-                : SafeDifference(territorialGainUnion, sourceMaskUnion);
-            maskWorldLoss = territorialLossUnion.IsEmpty
+                : SafeDifference(territorialGainUnion, sourceMaskUnion));
+            if (!gainCacheReused)
+                await PersistWorldResidualAsync(gainCacheName, "world-cell-gain-minus-source-mask", territorialGainUnion, sourceMaskUnion, maskWorldGain, gainInputSha256);
+            await SaveCheckpoint("world-cell-coverage-gain-residual-complete", new
+            {
+                reusedCompatibleCache = gainCacheReused,
+                componentCount = CountPolygonParts(maskWorldGain),
+                areaKm2 = GeometryAreaKm2(maskWorldGain),
+                inputSha256 = gainInputSha256,
+                cacheGeometryBytes = new FileInfo(Path.Combine(outDir, gainCacheName + ".wkb")).Length,
+                cacheGeometrySha256 = ComputeFileSha256(Path.Combine(outDir, gainCacheName + ".wkb")),
+                cacheMetadataSha256 = ComputeFileSha256(Path.Combine(outDir, gainCacheName + ".json")),
+                robustDifferenceFallbackCount = phase13RobustDifferenceFallbackCount - robustDifferenceCountAtWorldCoverageStart,
+                precisionReducedDifferenceFallbackCount = phase13PrecisionReducedDifferenceFallbackCount - precisionDifferenceCountAtWorldCoverageStart,
+                precisionReducedDifferenceRetryCount = phase13PrecisionReducedDifferenceRetryCount - precisionRetryCountAtWorldCoverageStart
+            });
+
+            var lossCacheName = "global-frontier-inspection-world-cell-loss-residual";
+            var lossInputSha256 = WorldResidualInputSha256(territorialLossUnion, generatedCellUnion);
+            await SaveCheckpoint("world-cell-coverage-loss-residual-started", new
+            {
+                leftComponentCount = CountPolygonParts(territorialLossUnion),
+                rightComponentCount = CountPolygonParts(generatedCellUnion),
+                inputSha256 = lossInputSha256,
+                cacheGeometry = lossCacheName + ".wkb"
+            });
+            var cachedLoss = await TryLoadWorldResidualAsync(lossCacheName, territorialLossUnion, generatedCellUnion, lossInputSha256);
+            var lossCacheReused = cachedLoss is not null;
+            maskWorldLoss = cachedLoss ?? (territorialLossUnion.IsEmpty
                 ? GeometryFactory.CreatePolygon()
-                : SafeDifference(territorialLossUnion, generatedCellUnion);
+                : SafeDifference(territorialLossUnion, generatedCellUnion));
+            if (!lossCacheReused)
+                await PersistWorldResidualAsync(lossCacheName, "world-cell-loss-minus-regenerated-cell-union", territorialLossUnion, generatedCellUnion, maskWorldLoss, lossInputSha256);
+            await SaveCheckpoint("world-cell-coverage-loss-residual-complete", new
+            {
+                reusedCompatibleCache = lossCacheReused,
+                componentCount = CountPolygonParts(maskWorldLoss),
+                areaKm2 = GeometryAreaKm2(maskWorldLoss),
+                inputSha256 = lossInputSha256,
+                cacheGeometryBytes = new FileInfo(Path.Combine(outDir, lossCacheName + ".wkb")).Length,
+                cacheGeometrySha256 = ComputeFileSha256(Path.Combine(outDir, lossCacheName + ".wkb")),
+                cacheMetadataSha256 = ComputeFileSha256(Path.Combine(outDir, lossCacheName + ".json")),
+                robustDifferenceFallbackCount = phase13RobustDifferenceFallbackCount - robustDifferenceCountAtWorldCoverageStart,
+                precisionReducedDifferenceFallbackCount = phase13PrecisionReducedDifferenceFallbackCount - precisionDifferenceCountAtWorldCoverageStart,
+                precisionReducedDifferenceRetryCount = phase13PrecisionReducedDifferenceRetryCount - precisionRetryCountAtWorldCoverageStart
+            });
             worldCoverageGainKm2 = GeometryAreaKm2(maskWorldGain);
             worldCoverageLossKm2 = GeometryAreaKm2(maskWorldLoss);
             await SaveCheckpoint("world-cell-coverage-global-residual-correction-complete", new
             {
                 gainedCoverageKm2 = worldCoverageGainKm2,
                 lostCoverageKm2 = worldCoverageLossKm2,
-                elapsedMilliseconds = worldDifferenceTimer.ElapsedMilliseconds
+                elapsedMilliseconds = worldDifferenceTimer.ElapsedMilliseconds,
+                robustDifferenceFallbackCount = phase13RobustDifferenceFallbackCount - robustDifferenceCountAtWorldCoverageStart,
+                precisionReducedDifferenceFallbackCount = phase13PrecisionReducedDifferenceFallbackCount - precisionDifferenceCountAtWorldCoverageStart,
+                precisionReducedDifferenceRetryCount = phase13PrecisionReducedDifferenceRetryCount - precisionRetryCountAtWorldCoverageStart
             });
         }
         var worldAreaDifferenceKm2 = GeometryAreaKm2(sourceMaskUnion) - GeometryAreaKm2(generatedCellUnion);
@@ -1884,7 +2081,10 @@ static partial class VoronoiLab
             gainedCoverageKm2 = worldCoverageGainKm2,
             lostCoverageKm2 = worldCoverageLossKm2,
             areaIdentityResidualKm2 = worldAreaIdentityResidualKm2,
-            elapsedMilliseconds = worldDifferenceTimer.ElapsedMilliseconds
+            elapsedMilliseconds = worldDifferenceTimer.ElapsedMilliseconds,
+            robustDifferenceFallbackCount = phase13RobustDifferenceFallbackCount - robustDifferenceCountAtWorldCoverageStart,
+            precisionReducedDifferenceFallbackCount = phase13PrecisionReducedDifferenceFallbackCount - precisionDifferenceCountAtWorldCoverageStart,
+            precisionReducedDifferenceRetryCount = phase13PrecisionReducedDifferenceRetryCount - precisionRetryCountAtWorldCoverageStart
         });
         await SaveCheckpoint("world-cell-coverage-difference-complete", new
         {
@@ -1898,7 +2098,10 @@ static partial class VoronoiLab
             crossTerritoryCellOverlapAreaKm2,
             cellOverlapIntersectionExceptionCount,
             areaIdentityResidualKm2 = worldAreaIdentityResidualKm2,
-            elapsedMilliseconds = cellCoverageDifferenceTimer.ElapsedMilliseconds
+            elapsedMilliseconds = cellCoverageDifferenceTimer.ElapsedMilliseconds,
+            robustDifferenceFallbackCount = phase13RobustDifferenceFallbackCount - robustDifferenceCountAtWorldCoverageStart,
+            precisionReducedDifferenceFallbackCount = phase13PrecisionReducedDifferenceFallbackCount - precisionDifferenceCountAtWorldCoverageStart,
+            precisionReducedDifferenceRetryCount = phase13PrecisionReducedDifferenceRetryCount - precisionRetryCountAtWorldCoverageStart
         });
 
         var worldCoveragePath = Path.Combine(outDir, "global-frontier-inspection-world-coverage.geojson");
@@ -1947,6 +2150,9 @@ static partial class VoronoiLab
                 territoryPartitionedDifference = usedTerritoryPartitionedDifference,
                 sourceMaskUnionAreaKm2 = GeometryAreaKm2(sourceMaskUnion),
                 generatedCellUnionAreaKm2 = GeometryAreaKm2(generatedCellUnion),
+                robustDifferenceFallbackCount = phase13RobustDifferenceFallbackCount - robustDifferenceCountAtWorldCoverageStart,
+                precisionReducedDifferenceFallbackCount = phase13PrecisionReducedDifferenceFallbackCount - precisionDifferenceCountAtWorldCoverageStart,
+                precisionReducedDifferenceRetryCount = phase13PrecisionReducedDifferenceRetryCount - precisionRetryCountAtWorldCoverageStart,
                 gainedAreaKm2 = worldCoverageGainKm2,
                 lostAreaKm2 = worldCoverageLossKm2,
                 differenceGeometryCount = worldCoverageFeatures.Count,
@@ -2016,7 +2222,11 @@ static partial class VoronoiLab
         await WriteInputManifestAsync("viewer-data-complete",
             graphPath, outsideCitiesPath, outsideCitiesBeforePath, inventoryCsvPath, inventoryBeforeCsvPath,
             experimentalGraphPath, territoryPath, topologyPath, cellCoveragePath, cellCoverageProgressPath,
-            cellCoverageProgressMetadataPath, worldCoveragePath, diagnosticsPath);
+            cellCoverageProgressMetadataPath, worldCoveragePath, diagnosticsPath,
+            Path.Combine(outDir, "global-frontier-inspection-world-cell-gain-residual.wkb"),
+            Path.Combine(outDir, "global-frontier-inspection-world-cell-gain-residual.json"),
+            Path.Combine(outDir, "global-frontier-inspection-world-cell-loss-residual.wkb"),
+            Path.Combine(outDir, "global-frontier-inspection-world-cell-loss-residual.json"));
         var sourceExactEdgeSet = sourceEdgeSet;
         var exactCellEdgeSet = exactCellAdjacencyPairs;
         var toleranceCellEdgeSet = toleranceOnlyCellAdjacencyPairs;
@@ -2374,18 +2584,54 @@ static partial class VoronoiLab
             return 2 * radiusMeters * Math.Asin(Math.Min(1, Math.Sqrt(h)));
         }
 
-        static Geometry SafeDifference(Geometry left, Geometry right)
+        Geometry SafeDifference(Geometry left, Geometry right)
         {
+            if (left.IsEmpty) return left.Factory.CreateGeometryCollection();
+            if (right.IsEmpty) return left;
+            Exception? lastError = null;
             try
             {
                 var result = left.Difference(right);
-                return result.IsValid ? result : result.Buffer(0);
+                if (result.IsValid) return result;
+                lastError = new InvalidOperationException("The standard overlay returned an invalid difference geometry.");
             }
-            catch
+            catch (Exception error)
             {
-                var result = left.Buffer(0).Difference(right.Buffer(0));
-                return result.IsValid ? result : result.Buffer(0);
+                lastError = error;
             }
+
+            phase13RobustDifferenceFallbackCount++;
+            try
+            {
+                var result = OverlayNGRobust.Overlay(left, right, SpatialFunction.Difference);
+                if (result.IsValid) return result;
+                lastError = new InvalidOperationException("Robust overlay returned an invalid difference geometry.");
+            }
+            catch (Exception error)
+            {
+                lastError = error;
+            }
+
+            phase13PrecisionReducedDifferenceFallbackCount++;
+            foreach (var scale in new[] { 1e12, 1e10, 1e9 })
+            {
+                phase13PrecisionReducedDifferenceRetryCount++;
+                try
+                {
+                    var precision = new PrecisionModel(scale);
+                    var repairedLeft = GeometryPrecisionReducer.Reduce(GeometryFixer.Fix(left), precision);
+                    var repairedRight = GeometryPrecisionReducer.Reduce(GeometryFixer.Fix(right), precision);
+                    var result = OverlayNGRobust.Overlay(repairedLeft, repairedRight, SpatialFunction.Difference);
+                    if (result.IsValid) return result;
+                    lastError = new InvalidOperationException($"Precision-reduced difference returned invalid geometry at scale {scale:G}.");
+                }
+                catch (Exception error)
+                {
+                    lastError = error;
+                }
+            }
+            throw new InvalidOperationException(
+                "The geometry difference remained invalid after robust noding and three topology-preserving precision retries.", lastError);
         }
 
         static int CountPolygonParts(Geometry geometry)
