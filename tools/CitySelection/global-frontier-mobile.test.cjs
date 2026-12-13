@@ -76,10 +76,17 @@ async function main() {
     assert.equal(manifest.territoryReconstruction.reconstructedTerritories, 243, 'C# method B should reconstruct all territories');
     assert.equal(manifest.experimentalCellGraph.actualTerritories, 243, 'Experimental graph should preserve all territories');
     assert.equal(inputManifest.calculationVersion, 'method-b-phase13-v4', 'Viewer data must use the resumable single-pass coverage export pipeline');
+    assert.equal(inputManifest.phase13AreaModelVersion, 'analytic-equal-area-cylindrical-lonlat-v1',
+      'Input manifest must pin the additive equal-area measurement model');
+    assert.equal(inputManifest.cityMaskDistanceModelVersion, 'spherical-mask-boundary-v1',
+      'Input manifest must pin the spherical city-distance model');
+    assert.equal(inputManifest.branchSha, manifest.branchSha, 'Input manifest must match the inspected branch SHA');
     assert.equal(cellCoverage.metadata.status, 'stage-complete', 'Per-territory coverage results must be persisted as a completed checkpoint');
     assert.equal(cellCoverage.metadata.stage, 'per-territory-cell-coverage-complete');
     assert.equal(cellCoverage.metadata.variant, manifest.variant, 'Coverage checkpoint must match the qualification variant');
     assert.equal(cellCoverage.metadata.sourceGraphSha256, manifest.sourceGraphSha256, 'Coverage checkpoint must match the source graph');
+    assert.equal(cellCoverage.metadata.areaModelVersion, manifest.phase13AreaModelVersion,
+      'Coverage metrics must use the area model recorded by the final manifest');
     assert.equal(cellCoverage.metadata.geometryCoordinateDecimals, 9, 'Coverage geometries should preserve Phase 1.3 coordinate precision');
     assert.equal(cellCoverage.metadata.territoryMetrics.length, 243, 'Coverage checkpoint must retain metrics for all territories');
     assert.equal(cellCoverage.features.length, cellCoverage.metadata.differenceGeometryCount,
@@ -103,6 +110,8 @@ async function main() {
       ['cell-coverage-gained', 'cell-coverage-lost'].includes(feature.properties?.layer))),
       'Coverage polygons must not be duplicated in the general diagnostic GeoJSON');
     assert.equal(worldCoverage.metadata.variant, manifest.variant, 'World coverage result must match the qualification variant');
+    assert.equal(worldCoverage.metadata.areaModelVersion, manifest.phase13AreaModelVersion,
+      'World coverage metrics must use the area model recorded by the final manifest');
     assert.equal(worldCoverage.metadata.calculationVersion, inputManifest.calculationVersion,
       'World coverage must identify the same calculation version as the input manifest');
     assert.equal(worldCoverage.metadata.sourceGraphSha256, manifest.sourceGraphSha256, 'World coverage must match the source graph');
@@ -117,9 +126,22 @@ async function main() {
     assert.equal(after.cities.length, manifest.cityMaskInventory.total, 'After-inventory count should match its manifest');
     assert.ok(before.cities.every(city => Number.isFinite(city.distanceMeters) && Array.isArray(city.nearestPointOnExpectedMask)),
       'Every outside-mask city should have a metric distance and nearest mask point');
-    assert.ok(before.cities.every(city => city.distanceMethod === 'haversine-to-NTS-planar-nearest-point-with-antimeridian-shift-check' &&
+    assert.equal(before.distanceModelVersion, 'spherical-mask-boundary-v1',
+      'Before inventory must identify the spherical boundary distance model');
+    assert.equal(after.distanceModelVersion, before.distanceModelVersion,
+      'Before and after inventories must use the same distance model');
+    assert.equal(manifest.phase13AreaModelVersion, 'analytic-equal-area-cylindrical-lonlat-v1');
+    assert.equal(before.branchSha, manifest.branchSha, 'Before inventory must match the inspected branch SHA');
+    assert.equal(after.branchSha, manifest.branchSha, 'After inventory must match the inspected branch SHA');
+    assert.equal(before.sourceGraphSha256, manifest.sourceGraphSha256);
+    assert.equal(after.sourceGraphSha256, manifest.sourceGraphSha256);
+    assert.deepEqual(before.sourceHashes, manifest.sourceHashes);
+    assert.deepEqual(after.sourceHashes, manifest.sourceHashes);
+    assert.ok(before.cities.every(city => city.distanceMethod === 'minimum-spherical-distance-to-mask-boundary-great-circle-segments' &&
+      city.distanceModelVersion === before.distanceModelVersion && city.earthRadiusMeters === 6371008.8 &&
+      city.nearestAlternativeDistanceMethod === city.distanceMethod &&
       typeof city.distanceReliability === 'string' && Array.isArray(city.distanceReliabilityFlags)),
-    'Every inventory distance must identify its method and latitude/dateline reliability flags');
+    'Every inventory distance must identify the spherical arc method and its geospatial limits');
     assert.ok(manifest.sourceHashes.length >= 5, 'Source datasets should be SHA-256 recorded');
   }
   const sourceById = new Map(graph.cells.map(cell => [cell.id, cell]));

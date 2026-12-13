@@ -15,6 +15,124 @@ using NetTopologySuite.Precision;
 
 static partial class VoronoiLab
 {
+    private const double Phase13EarthRadiusMeters = 6371008.8;
+
+    private readonly record struct Phase13Vector3(double X, double Y, double Z)
+    {
+        public static Phase13Vector3 operator +(Phase13Vector3 a, Phase13Vector3 b) =>
+            new(a.X + b.X, a.Y + b.Y, a.Z + b.Z);
+        public static Phase13Vector3 operator -(Phase13Vector3 a, Phase13Vector3 b) =>
+            new(a.X - b.X, a.Y - b.Y, a.Z - b.Z);
+        public static Phase13Vector3 operator *(Phase13Vector3 value, double scale) =>
+            new(value.X * scale, value.Y * scale, value.Z * scale);
+    }
+
+    private readonly record struct Phase13GreatCircleSegment(
+        Phase13Vector3 Start,
+        Phase13Vector3 End,
+        Phase13Vector3 Normal);
+
+    private static Phase13Vector3 ToPhase13UnitVector(double longitude, double latitude)
+    {
+        var longitudeRadians = longitude * Math.PI / 180.0;
+        var latitudeRadians = latitude * Math.PI / 180.0;
+        var latitudeCosine = Math.Cos(latitudeRadians);
+        return new Phase13Vector3(
+            latitudeCosine * Math.Cos(longitudeRadians),
+            latitudeCosine * Math.Sin(longitudeRadians),
+            Math.Sin(latitudeRadians));
+    }
+
+    private static Phase13Vector3 Phase13Cross(Phase13Vector3 a, Phase13Vector3 b) =>
+        new(a.Y * b.Z - a.Z * b.Y, a.Z * b.X - a.X * b.Z, a.X * b.Y - a.Y * b.X);
+
+    private static double Phase13Dot(Phase13Vector3 a, Phase13Vector3 b) =>
+        a.X * b.X + a.Y * b.Y + a.Z * b.Z;
+
+    private static double Phase13Norm(Phase13Vector3 value) =>
+        Math.Sqrt(Phase13Dot(value, value));
+
+    private static double Phase13Angle(Phase13Vector3 a, Phase13Vector3 b) =>
+        Math.Atan2(Phase13Norm(Phase13Cross(a, b)), Math.Clamp(Phase13Dot(a, b), -1.0, 1.0));
+
+    private static double Phase13GeometryAreaKm2(Geometry geometry)
+    {
+        double Area(Geometry item)
+        {
+            if (item is Polygon polygon)
+            {
+                var area = Phase13RingAreaKm2(polygon.ExteriorRing);
+                for (var index = 0; index < polygon.NumInteriorRings; index++)
+                    area -= Phase13RingAreaKm2(polygon.GetInteriorRingN(index));
+                return Math.Max(0, area);
+            }
+            if (item is not GeometryCollection collection) return 0;
+            var total = 0.0;
+            for (var index = 0; index < collection.NumGeometries; index++)
+                total += Area(collection.GetGeometryN(index));
+            return total;
+        }
+        return Area(geometry);
+    }
+
+    private static double Phase13RingAreaKm2(LineString ring)
+    {
+        // Integrate x·dy - y·dx along projected lon/lat segments; this is additive when overlays split a segment.
+        const double earthRadiusKm = Phase13EarthRadiusMeters / 1000.0;
+        var sequence = ring.CoordinateSequence;
+        if (sequence.Count < 4) return 0;
+        var firstLongitude = sequence.GetX(0);
+        var previousLongitude = firstLongitude;
+        var previousLatitude = sequence.GetY(0) * Math.PI / 180.0;
+        var twiceAreaUnitRadians = 0.0;
+        for (var index = 1; index < sequence.Count; index++)
+        {
+            var longitude = sequence.GetX(index);
+            while (longitude - previousLongitude > 180) longitude -= 360;
+            while (longitude - previousLongitude < -180) longitude += 360;
+            var latitude = sequence.GetY(index) * Math.PI / 180.0;
+            var deltaLongitude = (longitude - previousLongitude) * Math.PI / 180.0;
+            var deltaLatitude = latitude - previousLatitude;
+            var halfDeltaLatitude = deltaLatitude / 2.0;
+            var averageSine = Math.Sin((previousLatitude + latitude) / 2.0) *
+                (Math.Abs(halfDeltaLatitude) < 1e-12
+                    ? 1.0
+                    : Math.Sin(halfDeltaLatitude) / halfDeltaLatitude);
+            twiceAreaUnitRadians += longitude * Math.PI / 180.0 * Math.Sin(latitude) -
+                previousLongitude * Math.PI / 180.0 * Math.Sin(previousLatitude) -
+                2.0 * deltaLongitude * averageSine;
+            previousLongitude = longitude;
+            previousLatitude = latitude;
+        }
+        return Math.Abs(twiceAreaUnitRadians) * earthRadiusKm * earthRadiusKm / 2.0;
+    }
+
+    private static void ValidatePhase13AreaModel()
+    {
+        var rectangle = GeometryFactory.CreatePolygon(GeometryFactory.CreateLinearRing(new[]
+        {
+            new Coordinate(0, 0), new Coordinate(2, 0), new Coordinate(2, 1),
+            new Coordinate(0, 1), new Coordinate(0, 0)
+        }));
+        var expectedRectangleArea = Math.Pow(Phase13EarthRadiusMeters / 1000.0, 2) *
+            (2 * Math.PI / 180.0) * Math.Sin(Math.PI / 180.0);
+        if (Math.Abs(Phase13GeometryAreaKm2(rectangle) - expectedRectangleArea) > 1e-8)
+            throw new InvalidOperationException("Phase 1.3 equal-area calculation self-check failed on an analytic rectangle.");
+
+        var unsplit = GeometryFactory.CreatePolygon(GeometryFactory.CreateLinearRing(new[]
+        {
+            new Coordinate(0, 0), new Coordinate(2, 2), new Coordinate(2, 4),
+            new Coordinate(0, 4), new Coordinate(0, 0)
+        }));
+        var split = GeometryFactory.CreatePolygon(GeometryFactory.CreateLinearRing(new[]
+        {
+            new Coordinate(0, 0), new Coordinate(1, 1), new Coordinate(2, 2),
+            new Coordinate(2, 4), new Coordinate(0, 4), new Coordinate(0, 0)
+        }));
+        if (Math.Abs(Phase13GeometryAreaKm2(unsplit) - Phase13GeometryAreaKm2(split)) > 1e-8)
+            throw new InvalidOperationException("Phase 1.3 equal-area calculation is not stable when overlay inserts a collinear vertex.");
+    }
+
     private sealed record Phase13InspectionContext(
         IReadOnlyDictionary<string, Geometry> BaselineMasks,
         object SourceHashes,
@@ -65,6 +183,7 @@ static partial class VoronoiLab
         Phase13TopologyContext topologyContext,
         Stopwatch? exportBudgetTimer)
     {
+        ValidatePhase13AreaModel();
         var total = Stopwatch.StartNew();
         var sourceGraphTimer = Stopwatch.StartNew();
         var stageTimer = Stopwatch.StartNew();
@@ -74,6 +193,8 @@ static partial class VoronoiLab
         var branchSha = Environment.GetEnvironmentVariable("WORLD_CONQUEST_BRANCH_SHA") ??
             Environment.GetEnvironmentVariable("GITHUB_SHA") ?? "local-unpinned";
         const string calculationVersion = "method-b-phase13-v4";
+        const string phase13AreaModelVersion = "analytic-equal-area-cylindrical-lonlat-v1";
+        const string cityDistanceModelVersion = "spherical-mask-boundary-v1";
         const int phase13GeoJsonCoordinateDecimals = 9;
         const string worldResidualCacheVersion = "phase13-world-residual-overlay-v1";
         long phase13RobustDifferenceFallbackCount = 0;
@@ -212,7 +333,7 @@ static partial class VoronoiLab
                 geometrySha256 = Convert.ToHexString(SHA256.HashData(geometryBytes)).ToLowerInvariant(),
                 geometryBytes = geometryBytes.Length,
                 geometryIsValid = result.IsValid,
-                geometryAreaKm2 = GeometryAreaKm2(result),
+                geometryAreaKm2 = Phase13GeometryAreaKm2(result),
                 generatedAtUtc = DateTime.UtcNow
             };
             await AtomicWriteAsync(metadataPath, JsonSerializer.Serialize(metadata, new JsonSerializerOptions { WriteIndented = true }));
@@ -244,6 +365,8 @@ static partial class VoronoiLab
                     ? "complete" : "partial",
                 stage = completedStage,
                 calculationVersion,
+                phase13AreaModelVersion,
+                cityMaskDistanceModelVersion = cityDistanceModelVersion,
                 geometryCoordinateDecimals = phase13GeoJsonCoordinateDecimals,
                 branchSha,
                 variant,
@@ -330,9 +453,32 @@ static partial class VoronoiLab
             string label)
         {
             var timer = Stopwatch.StartNew();
+            var antimeridianFixture = GeometryFactory.CreatePolygon(GeometryFactory.CreateLinearRing(new[]
+            {
+                new Coordinate(179, 0), new Coordinate(-179, 0), new Coordinate(-179, -1),
+                new Coordinate(179, -1), new Coordinate(179, 0)
+            }));
+            var antimeridianCheck = NearestPointOnSphericalBoundary(new Coordinate(180, 1),
+                BuildSphericalBoundarySegments(antimeridianFixture));
+            if (Math.Abs(Math.Abs(antimeridianCheck.Point.X) - 180) > 1e-8 ||
+                Math.Abs(antimeridianCheck.Point.Y) > 1e-8 ||
+                Math.Abs(antimeridianCheck.DistanceMeters - Phase13EarthRadiusMeters * Math.PI / 180.0) > 0.1)
+                throw new InvalidOperationException("Spherical distance self-check failed at the antimeridian.");
+            var highLatitudeFixture = GeometryFactory.CreatePolygon(GeometryFactory.CreateLinearRing(new[]
+            {
+                new Coordinate(-45, 80), new Coordinate(45, 80), new Coordinate(45, 81),
+                new Coordinate(-45, 81), new Coordinate(-45, 80)
+            }));
+            var highLatitudeCheck = NearestPointOnSphericalBoundary(new Coordinate(0, 89),
+                BuildSphericalBoundarySegments(highLatitudeFixture));
+            if (highLatitudeCheck.Point.Y < 83.5 || highLatitudeCheck.Point.Y > 83.7 ||
+                highLatitudeCheck.DistanceMeters < 580000 || highLatitudeCheck.DistanceMeters > 620000)
+                throw new InvalidOperationException("Spherical distance self-check failed at high latitude.");
             var prepared = inventoryMasks.ToDictionary(item => item.Key,
                 item => NetTopologySuite.Geometries.Prepared.PreparedGeometryFactory.Prepare(item.Value),
                 StringComparer.OrdinalIgnoreCase);
+            var sphericalBoundaries = inventoryMasks.ToDictionary(item => item.Key,
+                item => BuildSphericalBoundarySegments(item.Value), StringComparer.OrdinalIgnoreCase);
             var index = new STRtree<string>();
             foreach (var item in inventoryMasks) index.Insert(item.Value.EnvelopeInternal, item.Key);
             index.Build();
@@ -348,18 +494,9 @@ static partial class VoronoiLab
                 var point = GeometryFactory.CreatePoint(coordinate);
                 if (prepared[code].Covers(point)) continue;
 
-                var nearestPair = NearestPointsAccountingForAntimeridian(coordinate, mask);
-                var nearest = nearestPair.Length > 1 ? nearestPair[1] : coordinate;
-                var distanceMeters = HaversineMeters(coordinate, nearest);
-                var distanceDegrees = mask.Distance(point);
-                if (Math.Abs(city.Lon) >= 170 || mask.EnvelopeInternal.Width > 180)
-                {
-                    for (var shift = -1; shift <= 1; shift += 2)
-                    {
-                        var wrappedPoint = GeometryFactory.CreatePoint(new Coordinate(city.Lon + shift * 360, city.Lat));
-                        distanceDegrees = Math.Min(distanceDegrees, mask.Distance(wrappedPoint));
-                    }
-                }
+                var (distanceMeters, nearest) = NearestPointOnSphericalBoundary(
+                    coordinate, sphericalBoundaries[code]);
+                var distanceDegrees = distanceMeters / Phase13EarthRadiusMeters * 180.0 / Math.PI;
                 var coveringOtherMasks = index.Query(point.EnvelopeInternal)
                     .Distinct(StringComparer.OrdinalIgnoreCase)
                     .Where(other => !string.Equals(other, code, StringComparison.OrdinalIgnoreCase) && prepared[other].Covers(point))
@@ -367,14 +504,22 @@ static partial class VoronoiLab
 
                 string? nearestAlternativeCode = null;
                 var nearestAlternativeMeters = double.PositiveInfinity;
-                foreach (var other in inventoryMasks)
+                var alternativeCandidates = inventoryMasks
+                    .Where(other => !string.Equals(other.Key, code, StringComparison.OrdinalIgnoreCase))
+                    .Select(other => (other.Key, BoundMeters: EnvelopeDistanceMeters(coordinate, other.Value.EnvelopeInternal)))
+                    .OrderBy(other => other.BoundMeters)
+                    .ThenBy(other => other.Key, StringComparer.Ordinal);
+                foreach (var other in alternativeCandidates)
                 {
-                    if (string.Equals(other.Key, code, StringComparison.OrdinalIgnoreCase)) continue;
-                    var lowerBoundMeters = EnvelopeDistanceMeters(coordinate, other.Value.EnvelopeInternal);
-                    if (lowerBoundMeters > nearestAlternativeMeters) continue;
-                    var alternativePoints = NearestPointsAccountingForAntimeridian(coordinate, other.Value);
-                    if (alternativePoints.Length < 2) continue;
-                    var candidateMeters = HaversineMeters(coordinate, alternativePoints[1]);
+                    if (other.BoundMeters > nearestAlternativeMeters + 1.0) break;
+                    if (prepared[other.Key].Covers(point))
+                    {
+                        nearestAlternativeMeters = 0;
+                        nearestAlternativeCode = other.Key;
+                        break;
+                    }
+                    var candidate = NearestPointOnSphericalBoundary(coordinate, sphericalBoundaries[other.Key]);
+                    var candidateMeters = candidate.DistanceMeters;
                     if (candidateMeters < nearestAlternativeMeters)
                     {
                         nearestAlternativeMeters = candidateMeters;
@@ -388,12 +533,12 @@ static partial class VoronoiLab
                     : distanceMeters <= 10000 ? "1-10km"
                     : ">10km";
                 var distanceReliabilityFlags = new List<string>();
-                if (Math.Abs(city.Lat) >= 60) distanceReliabilityFlags.Add("high-latitude-planar-nearest-point");
-                if (Math.Abs(city.Lon) >= 170 || Math.Abs(nearest.X - city.Lon) > 180 || mask.EnvelopeInternal.Width > 180)
-                    distanceReliabilityFlags.Add("antimeridian-sensitive-geometry");
+                if (Math.Abs(city.Lat) >= 60) distanceReliabilityFlags.Add("high-latitude-great-circle-segment");
+                if (Math.Abs(city.Lon) >= 170 || mask.EnvelopeInternal.Width > 180)
+                    distanceReliabilityFlags.Add("antimeridian-great-circle-segment");
                 var distanceReliability = distanceReliabilityFlags.Count == 0
-                    ? "approximate; spherical distance to planar longitude/latitude nearest point"
-                    : "review recommended; nearest point can be biased by " + string.Join(" and ", distanceReliabilityFlags);
+                    ? "spherical great-circle distance; boundary segments follow consecutive source vertices"
+                    : "spherical great-circle distance handles high latitude and longitude wrap; source-vertex resolution remains a limit";
                 var frontierCandidate = coveringOtherMasks.Length > 0 ||
                     nearestAlternativeMeters <= Math.Max(100, distanceMeters * 1.5);
                 var contextCandidate = coveringOtherMasks.Length > 0
@@ -424,13 +569,17 @@ static partial class VoronoiLab
                     ownerCode = inventoryOwnerByCityId.TryGetValue(city.Id, out var owner) ? owner : code,
                     latitude = city.Lat, longitude = city.Lon, population = city.Population,
                     distanceMeters, distanceDegrees, distanceTier,
-                    distanceMethod = "haversine-to-NTS-planar-nearest-point-with-antimeridian-shift-check",
+                    distanceModelVersion = cityDistanceModelVersion,
+                    distanceMethod = "minimum-spherical-distance-to-mask-boundary-great-circle-segments",
+                    earthRadiusMeters = Phase13EarthRadiusMeters,
+                    boundarySegmentModel = "consecutive polygon vertices interpreted as minor great-circle arcs; spherical Earth, not WGS84 ellipsoid",
                     distanceReliability, distanceReliabilityFlags,
                     nearestPointOnExpectedMask = new[] { nearest.X, nearest.Y },
                     coveredByOtherTerritoryMasks = coveringOtherMasks,
                     nearestAlternativeTerritoryCode = nearestAlternativeCode,
                     nearestAlternativeDistanceMeters = double.IsFinite(nearestAlternativeMeters)
                         ? nearestAlternativeMeters : (double?)null,
+                    nearestAlternativeDistanceMethod = "minimum-spherical-distance-to-mask-boundary-great-circle-segments",
                     frontierCandidate, coastalOrIslandCandidate = !frontierCandidate,
                     geographicContextCandidate = contextCandidate,
                     probableCause, proposedCorrection, confidence
@@ -478,10 +627,19 @@ static partial class VoronoiLab
         });
         await AtomicWriteAsync(outsideCitiesBeforePath, JsonSerializer.Serialize(new
         {
-            schema = "world-conquest.city-mask-inventory.v1",
+            schema = "world-conquest.city-mask-inventory.v2",
             generatedAtUtc = DateTime.UtcNow,
+            branchSha,
             variant = "baseline-no-POSTAL-Crimea-exclusive-from-RU",
             sourceGraphSha256 = graphSha256,
+            sourceHashes,
+            distanceModelVersion = cityDistanceModelVersion,
+            distanceModel = new
+            {
+                method = "minimum-spherical-distance-to-mask-boundary-great-circle-segments",
+                earthRadiusMeters = Phase13EarthRadiusMeters,
+                boundarySegmentModel = "consecutive polygon vertices interpreted as minor great-circle arcs; spherical Earth, not WGS84 ellipsoid"
+            },
             distanceBuckets = new[] { "0-10m", "10-100m", "100m-1km", "1-10km", ">10km" },
             totalOutsideExpectedMask = baselineInventory.Rows.Count,
             cities = baselineInventory.Rows
@@ -499,6 +657,7 @@ static partial class VoronoiLab
         var inventoryMilliseconds = baselineInventory.ElapsedMilliseconds + correctedInventory.ElapsedMilliseconds;
         await SaveCheckpoint("off-mask-city-inventory-complete", new
         {
+            distanceModelVersion = cityDistanceModelVersion,
             baselineOutsideCount = baselineInventory.Rows.Count,
             baselineBucketCounts = baselineInventory.BucketCounts,
             correctedOutsideCount = uncoveredCities.Count,
@@ -512,10 +671,19 @@ static partial class VoronoiLab
         });
         await AtomicWriteAsync(outsideCitiesPath, JsonSerializer.Serialize(new
         {
-            schema = "world-conquest.city-mask-inventory.v1",
+            schema = "world-conquest.city-mask-inventory.v2",
             generatedAtUtc = DateTime.UtcNow,
+            branchSha,
             variant,
             sourceGraphSha256 = graphSha256,
+            sourceHashes,
+            distanceModelVersion = cityDistanceModelVersion,
+            distanceModel = new
+            {
+                method = "minimum-spherical-distance-to-mask-boundary-great-circle-segments",
+                earthRadiusMeters = Phase13EarthRadiusMeters,
+                boundarySegmentModel = "consecutive polygon vertices interpreted as minor great-circle arcs; spherical Earth, not WGS84 ellipsoid"
+            },
             distanceBuckets = new[] { "0-10m", "10-100m", "100m-1km", "1-10km", ">10km" },
             totalOutsideExpectedMask = uncoveredCities.Count,
             cities = uncoveredCities
@@ -693,8 +861,8 @@ static partial class VoronoiLab
             var mask = masks[code];
             var gained = SafeDifference(union, mask);
             var lost = SafeDifference(mask, union);
-            var gainedAreaKm2 = GeometryAreaKm2(gained);
-            var lostAreaKm2 = GeometryAreaKm2(lost);
+            var gainedAreaKm2 = Phase13GeometryAreaKm2(gained);
+            var lostAreaKm2 = Phase13GeometryAreaKm2(lost);
             perTerritoryCellGainedAreaKm2 += gainedAreaKm2;
             perTerritoryCellLostAreaKm2 += lostAreaKm2;
             if (!gained.IsEmpty && gainedAreaKm2 > 0)
@@ -707,8 +875,8 @@ static partial class VoronoiLab
                 cellCount = selected[code].Count,
                 emptyCellCount = selected[code].Count - items.Length,
                 unionValid = union.IsValid,
-                sourceMaskAreaKm2 = GeometryAreaKm2(mask),
-                cellUnionAreaKm2 = GeometryAreaKm2(union),
+                sourceMaskAreaKm2 = Phase13GeometryAreaKm2(mask),
+                cellUnionAreaKm2 = Phase13GeometryAreaKm2(union),
                 gainedAreaKm2,
                 lostAreaKm2,
                 symmetricDifferenceAreaKm2 = gainedAreaKm2 + lostAreaKm2,
@@ -734,6 +902,7 @@ static partial class VoronoiLab
         var cellCoverageCompatibilityPayload = JsonSerializer.Serialize(new
         {
             calculationVersion,
+            phase13AreaModelVersion,
             variant,
             sourceGraphSha256 = graphSha256,
             sourceHashes
@@ -840,6 +1009,7 @@ static partial class VoronoiLab
                 schema = "world-conquest.phase13-cell-coverage-progress.v1",
                 status,
                 calculationVersion,
+                phase13AreaModelVersion,
                 branchSha,
                 resumedFromBranchSha,
                 variant,
@@ -947,6 +1117,7 @@ static partial class VoronoiLab
             branchSha,
             resumedFromBranchSha,
             calculationVersion,
+            areaModelVersion = phase13AreaModelVersion,
             geometryCoordinateDecimals = phase13GeoJsonCoordinateDecimals,
             variant,
             sourceGraphSha256 = graphSha256,
@@ -1008,7 +1179,7 @@ static partial class VoronoiLab
                     var overlap = a.Intersection(b);
                     if (!overlap.IsEmpty && overlap.Area > 1e-14)
                     {
-                        var areaKm2 = GeometryAreaKm2(overlap);
+                        var areaKm2 = Phase13GeometryAreaKm2(overlap);
                         var sameTerritory = string.Equals(phaseCells[i].TerritoryCode,
                             phaseCells[j].TerritoryCode, StringComparison.OrdinalIgnoreCase);
                         if (sameTerritory)
@@ -1278,8 +1449,8 @@ static partial class VoronoiLab
             var baselineEqual = corrected.EqualsTopologically(baseline);
             var gained = baselineEqual ? GeometryFactory.CreatePolygon() : SafeDifference(corrected, baseline);
             var lost = baselineEqual ? GeometryFactory.CreatePolygon() : SafeDifference(baseline, corrected);
-            var gainedArea = baselineEqual ? 0 : GeometryAreaKm2(gained);
-            var lostArea = baselineEqual ? 0 : GeometryAreaKm2(lost);
+            var gainedArea = baselineEqual ? 0 : Phase13GeometryAreaKm2(gained);
+            var lostArea = baselineEqual ? 0 : Phase13GeometryAreaKm2(lost);
             maskCorrectionRows.Add(new { territoryCode = code, gainedAreaKm2 = gainedArea, lostAreaKm2 = lostArea });
             if (gainedArea > 0.000001)
                 territoryFeatures.Add(Feature("surface-gained", gained,
@@ -1706,8 +1877,8 @@ static partial class VoronoiLab
         var inventoryFields = new[]
         {
             "id", "name", "territoryCode", "ownerCode", "latitude", "longitude", "population",
-            "distanceMeters", "distanceDegrees", "distanceTier", "distanceMethod", "distanceReliability", "distanceReliabilityFlags", "nearestPointOnExpectedMask",
-            "coveredByOtherTerritoryMasks", "nearestAlternativeTerritoryCode", "nearestAlternativeDistanceMeters",
+            "distanceMeters", "distanceDegrees", "distanceTier", "distanceModelVersion", "distanceMethod", "earthRadiusMeters", "boundarySegmentModel", "distanceReliability", "distanceReliabilityFlags", "nearestPointOnExpectedMask",
+            "coveredByOtherTerritoryMasks", "nearestAlternativeTerritoryCode", "nearestAlternativeDistanceMeters", "nearestAlternativeDistanceMethod",
             "frontierCandidate", "coastalOrIslandCandidate", "geographicContextCandidate",
             "probableCause", "proposedCorrection", "confidence"
         };
@@ -1796,7 +1967,7 @@ static partial class VoronoiLab
             var outside = SafeDifference(geometry, expectedMask);
             foreach (var component in EnumeratePolygons(outside))
             {
-                var areaKm2 = GeometryAreaKm2(component);
+                var areaKm2 = Phase13GeometryAreaKm2(component);
                 if (areaKm2 < 1) continue;
                 sourceOutsideComponents.Add((areaKm2, Feature("off-mask-cell-component", component,
                     new Dictionary<string, object?>
@@ -1896,8 +2067,8 @@ static partial class VoronoiLab
         });
         await SaveCheckpoint("world-cell-coverage-difference-started", new
         {
-            generatedCellUnionAreaKm2 = GeometryAreaKm2(generatedCellUnion),
-            sourceMaskUnionAreaKm2 = GeometryAreaKm2(sourceMaskUnion),
+            generatedCellUnionAreaKm2 = Phase13GeometryAreaKm2(generatedCellUnion),
+            sourceMaskUnionAreaKm2 = Phase13GeometryAreaKm2(sourceMaskUnion),
             sourceMaskPositiveAreaOverlapPairCount = topologyContext.SourceOverlapGeometries.Count,
             territoryGainedAreaKm2 = perTerritoryCellGainedAreaKm2,
             territoryLostAreaKm2 = perTerritoryCellLostAreaKm2,
@@ -1974,7 +2145,7 @@ static partial class VoronoiLab
             await SaveCheckpoint("world-cell-coverage-gain-union-complete", new
             {
                 componentCount = CountPolygonParts(territorialGainUnion),
-                areaKm2 = GeometryAreaKm2(territorialGainUnion),
+                areaKm2 = Phase13GeometryAreaKm2(territorialGainUnion),
                 elapsedMilliseconds = worldDifferenceTimer.ElapsedMilliseconds
             });
 
@@ -1986,7 +2157,7 @@ static partial class VoronoiLab
             await SaveCheckpoint("world-cell-coverage-loss-union-complete", new
             {
                 componentCount = CountPolygonParts(territorialLossUnion),
-                areaKm2 = GeometryAreaKm2(territorialLossUnion),
+                areaKm2 = Phase13GeometryAreaKm2(territorialLossUnion),
                 elapsedMilliseconds = worldDifferenceTimer.ElapsedMilliseconds
             });
 
@@ -2017,7 +2188,7 @@ static partial class VoronoiLab
             {
                 reusedCompatibleCache = gainCacheReused,
                 componentCount = CountPolygonParts(maskWorldGain),
-                areaKm2 = GeometryAreaKm2(maskWorldGain),
+                areaKm2 = Phase13GeometryAreaKm2(maskWorldGain),
                 inputSha256 = gainInputSha256,
                 cacheGeometryBytes = new FileInfo(Path.Combine(outDir, gainCacheName + ".wkb")).Length,
                 cacheGeometrySha256 = ComputeFileSha256(Path.Combine(outDir, gainCacheName + ".wkb")),
@@ -2047,7 +2218,7 @@ static partial class VoronoiLab
             {
                 reusedCompatibleCache = lossCacheReused,
                 componentCount = CountPolygonParts(maskWorldLoss),
-                areaKm2 = GeometryAreaKm2(maskWorldLoss),
+                areaKm2 = Phase13GeometryAreaKm2(maskWorldLoss),
                 inputSha256 = lossInputSha256,
                 cacheGeometryBytes = new FileInfo(Path.Combine(outDir, lossCacheName + ".wkb")).Length,
                 cacheGeometrySha256 = ComputeFileSha256(Path.Combine(outDir, lossCacheName + ".wkb")),
@@ -2056,8 +2227,8 @@ static partial class VoronoiLab
                 precisionReducedDifferenceFallbackCount = phase13PrecisionReducedDifferenceFallbackCount - precisionDifferenceCountAtWorldCoverageStart,
                 precisionReducedDifferenceRetryCount = phase13PrecisionReducedDifferenceRetryCount - precisionRetryCountAtWorldCoverageStart
             });
-            worldCoverageGainKm2 = GeometryAreaKm2(maskWorldGain);
-            worldCoverageLossKm2 = GeometryAreaKm2(maskWorldLoss);
+            worldCoverageGainKm2 = Phase13GeometryAreaKm2(maskWorldGain);
+            worldCoverageLossKm2 = Phase13GeometryAreaKm2(maskWorldLoss);
             await SaveCheckpoint("world-cell-coverage-global-residual-correction-complete", new
             {
                 gainedCoverageKm2 = worldCoverageGainKm2,
@@ -2068,7 +2239,7 @@ static partial class VoronoiLab
                 precisionReducedDifferenceRetryCount = phase13PrecisionReducedDifferenceRetryCount - precisionRetryCountAtWorldCoverageStart
             });
         }
-        var worldAreaDifferenceKm2 = GeometryAreaKm2(sourceMaskUnion) - GeometryAreaKm2(generatedCellUnion);
+        var worldAreaDifferenceKm2 = Phase13GeometryAreaKm2(sourceMaskUnion) - Phase13GeometryAreaKm2(generatedCellUnion);
         var worldAreaIdentityResidualKm2 = Math.Abs(worldAreaDifferenceKm2 - (worldCoverageLossKm2 - worldCoverageGainKm2));
         if (worldAreaIdentityResidualKm2 > 0.001)
             throw new InvalidOperationException("Global cell coverage differs from the independent world-union area check by " +
@@ -2137,6 +2308,7 @@ static partial class VoronoiLab
                 generatedAtUtc = DateTime.UtcNow,
                 branchSha,
                 calculationVersion,
+                areaModelVersion = phase13AreaModelVersion,
                 geometryCoordinateDecimals = phase13GeoJsonCoordinateDecimals,
                 variant,
                 sourceGraphSha256 = graphSha256,
@@ -2148,8 +2320,8 @@ static partial class VoronoiLab
                 cellOverlapIntersectionExceptionCount,
                 fallbackReasons = worldCoverageDifferenceFallbackReasons,
                 territoryPartitionedDifference = usedTerritoryPartitionedDifference,
-                sourceMaskUnionAreaKm2 = GeometryAreaKm2(sourceMaskUnion),
-                generatedCellUnionAreaKm2 = GeometryAreaKm2(generatedCellUnion),
+                sourceMaskUnionAreaKm2 = Phase13GeometryAreaKm2(sourceMaskUnion),
+                generatedCellUnionAreaKm2 = Phase13GeometryAreaKm2(generatedCellUnion),
                 robustDifferenceFallbackCount = phase13RobustDifferenceFallbackCount - robustDifferenceCountAtWorldCoverageStart,
                 precisionReducedDifferenceFallbackCount = phase13PrecisionReducedDifferenceFallbackCount - precisionDifferenceCountAtWorldCoverageStart,
                 precisionReducedDifferenceRetryCount = phase13PrecisionReducedDifferenceRetryCount - precisionRetryCountAtWorldCoverageStart,
@@ -2190,7 +2362,7 @@ static partial class VoronoiLab
             {
                 var ring = polygon.GetInteriorRingN(ringIndex);
                 var holePolygon = GeometryFactory.CreatePolygon(GeometryFactory.CreateLinearRing(ring.Coordinates));
-                var areaKm2 = GeometryAreaKm2(holePolygon);
+                var areaKm2 = Phase13GeometryAreaKm2(holePolygon);
                 count++;
                 areaSumKm2 += areaKm2;
                 diagnostics.Add(Feature("world-union-hole", ring, new Dictionary<string, object?>
@@ -2261,7 +2433,7 @@ static partial class VoronoiLab
             territoryCount = masks.Count,
             invalidCellCount = serializedInvalidIds.Count,
             emptyCellCount = serializedEmptyIds.Count,
-            cellUnionAreaKm2 = GeometryAreaKm2(generatedCellUnion),
+            cellUnionAreaKm2 = Phase13GeometryAreaKm2(generatedCellUnion),
             gainedCoverageKm2 = worldCoverageGainKm2,
             lostCoverageKm2 = worldCoverageLossKm2,
             sourceWorldUnionHoleCount = sourceWorldHoles.Count,
@@ -2284,6 +2456,10 @@ static partial class VoronoiLab
             variant,
             sourceGraphSha256 = graphSha256,
             calculationVersion,
+            phase13AreaModelVersion,
+            cityMaskDistanceModelVersion = cityDistanceModelVersion,
+            cityMaskDistanceMethod = "minimum-spherical-distance-to-mask-boundary-great-circle-segments",
+            cityMaskDistanceEarthRadiusMeters = Phase13EarthRadiusMeters,
             geometryCoordinateDecimals = phase13GeoJsonCoordinateDecimals,
             sourceHashes,
             inputManifestFile = Path.GetFileName(inputManifestPath),
@@ -2338,6 +2514,7 @@ static partial class VoronoiLab
             },
             cityMaskInventory = new
             {
+                distanceModelVersion = cityDistanceModelVersion,
                 beforeFile = Path.GetFileName(outsideCitiesBeforePath),
                 beforeCsvFile = Path.GetFileName(inventoryBeforeCsvPath),
                 beforeTotal = baselineInventory.Rows.Count,
@@ -2381,8 +2558,8 @@ static partial class VoronoiLab
                 },
                 totalGainedAreaKm2 = allTerritoryAreaMetrics.Sum(row => (double)row.GetType().GetProperty("gainedAreaKm2")!.GetValue(row)!),
                 totalLostAreaKm2 = allTerritoryAreaMetrics.Sum(row => (double)row.GetType().GetProperty("lostAreaKm2")!.GetValue(row)!),
-                worldCellUnionAreaKm2 = GeometryAreaKm2(generatedCellUnion),
-                sourceMaskUnionAreaKm2 = GeometryAreaKm2(sourceMaskUnion),
+                worldCellUnionAreaKm2 = Phase13GeometryAreaKm2(generatedCellUnion),
+                sourceMaskUnionAreaKm2 = Phase13GeometryAreaKm2(sourceMaskUnion),
                 worldCoverageGainKm2,
                 worldCoverageLossKm2,
                 worldCoverageDifferenceMethod = coverageDifferenceMethod,
@@ -2509,7 +2686,6 @@ static partial class VoronoiLab
 
         static double EnvelopeDistanceMeters(Coordinate point, Envelope envelope)
         {
-            const double radiusMeters = 6371008.8;
             static double R(double value) => value * Math.PI / 180.0;
             var longitudeSpan = envelope.MaxX - envelope.MinX;
             var longitudeDeltaDegrees = 180.0;
@@ -2546,48 +2722,77 @@ static partial class VoronoiLab
                 if (candidate >= minLatitude && candidate <= maxLatitude)
                     maximumDot = Math.Max(maximumDot, Dot(candidate));
             }
-            return radiusMeters * Math.Acos(Math.Clamp(maximumDot, -1.0, 1.0));
+            return Phase13EarthRadiusMeters * Math.Acos(Math.Clamp(maximumDot, -1.0, 1.0));
         }
 
-        Coordinate[] NearestPointsAccountingForAntimeridian(Coordinate coordinate, Geometry geometry)
+        static Phase13GreatCircleSegment[] BuildSphericalBoundarySegments(Geometry geometry)
         {
-            var query = GeometryFactory.CreatePoint(coordinate);
-            var nearest = DistanceOp.NearestPoints(query, geometry);
-            var nearestDistance = nearest.Length > 1 ? HaversineMeters(coordinate, nearest[1]) : double.PositiveInfinity;
-            if (Math.Abs(coordinate.X) < 170 && geometry.EnvelopeInternal.Width <= 180) return nearest;
-
-            for (var shift = -1; shift <= 1; shift += 2)
+            var segments = new List<Phase13GreatCircleSegment>();
+            foreach (var polygon in EnumeratePolygons(geometry))
             {
-                var shiftedQuery = GeometryFactory.CreatePoint(new Coordinate(coordinate.X + shift * 360, coordinate.Y));
-                var candidate = DistanceOp.NearestPoints(shiftedQuery, geometry);
-                if (candidate.Length < 2) continue;
-                var candidateDistance = HaversineMeters(coordinate, candidate[1]);
-                if (candidateDistance < nearestDistance)
+                AddRing(polygon.ExteriorRing);
+                for (var index = 0; index < polygon.NumInteriorRings; index++)
+                    AddRing(polygon.GetInteriorRingN(index));
+            }
+            return segments.ToArray();
+
+            void AddRing(LineString ring)
+            {
+                var sequence = ring.CoordinateSequence;
+                for (var index = 0; index + 1 < sequence.Count; index++)
                 {
-                    nearest = candidate;
-                    nearestDistance = candidateDistance;
+                    var start = ToPhase13UnitVector(sequence.GetX(index), sequence.GetY(index));
+                    var end = ToPhase13UnitVector(sequence.GetX(index + 1), sequence.GetY(index + 1));
+                    var cross = Phase13Cross(start, end);
+                    var length = Phase13Norm(cross);
+                    if (length <= 1e-15) continue;
+                    segments.Add(new Phase13GreatCircleSegment(start, end, cross * (1.0 / length)));
                 }
             }
-            return nearest;
         }
 
-        static double HaversineMeters(Coordinate a, Coordinate b)
+        static (double DistanceMeters, Coordinate Point) NearestPointOnSphericalBoundary(
+            Coordinate coordinate, IReadOnlyList<Phase13GreatCircleSegment> segments)
         {
-            const double radiusMeters = 6371008.8;
-            static double R(double value) => value * Math.PI / 180.0;
-            var dLat = R(b.Y - a.Y);
-            var dLon = R(b.X - a.X);
-            var latA = R(a.Y);
-            var latB = R(b.Y);
-            var h = Math.Pow(Math.Sin(dLat / 2), 2) +
-                Math.Cos(latA) * Math.Cos(latB) * Math.Pow(Math.Sin(dLon / 2), 2);
-            return 2 * radiusMeters * Math.Asin(Math.Min(1, Math.Sqrt(h)));
+            var point = ToPhase13UnitVector(coordinate.X, coordinate.Y);
+            var bestDistanceRadians = double.PositiveInfinity;
+            var bestPoint = point;
+            foreach (var segment in segments)
+            {
+                var projection = point - segment.Normal * Phase13Dot(point, segment.Normal);
+                var projectionLength = Phase13Norm(projection);
+                if (projectionLength > 1e-15)
+                {
+                    var projected = projection * (1.0 / projectionLength);
+                    if (Phase13Dot(point, projected) < 0) projected = projected * -1.0;
+                    if (IsOnMinorArc(segment, projected)) Consider(projected);
+                }
+                Consider(segment.Start);
+                Consider(segment.End);
+            }
+            var lon = Math.Atan2(bestPoint.Y, bestPoint.X) * 180.0 / Math.PI;
+            var lat = Math.Asin(Math.Clamp(bestPoint.Z, -1.0, 1.0)) * 180.0 / Math.PI;
+            return (bestDistanceRadians * Phase13EarthRadiusMeters, new Coordinate(lon, lat));
+
+            void Consider(Phase13Vector3 candidate)
+            {
+                var angle = Phase13Angle(point, candidate);
+                if (angle < bestDistanceRadians)
+                {
+                    bestDistanceRadians = angle;
+                    bestPoint = candidate;
+                }
+            }
+
+            static bool IsOnMinorArc(Phase13GreatCircleSegment segment, Phase13Vector3 candidate) =>
+                Phase13Dot(Phase13Cross(segment.Start, candidate), segment.Normal) >= -1e-12 &&
+                Phase13Dot(Phase13Cross(candidate, segment.End), segment.Normal) >= -1e-12;
         }
 
         Geometry SafeDifference(Geometry left, Geometry right)
         {
             if (left.IsEmpty) return left.Factory.CreateGeometryCollection();
-            if (right.IsEmpty) return left;
+            if (right.IsEmpty && left.IsValid) return left;
             Exception? lastError = null;
             try
             {
