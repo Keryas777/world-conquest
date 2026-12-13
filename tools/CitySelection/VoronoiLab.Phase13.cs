@@ -179,7 +179,7 @@ static partial class VoronoiLab
                     root.GetProperty("inputSha256").GetString() != inputSha256 ||
                     root.GetProperty("geometrySha256").GetString() != ComputeFileSha256(geometryPath))
                     return null;
-                var geometry = new NetTopologySuite.IO.WKBReader(left.Factory).Read(await File.ReadAllBytesAsync(geometryPath));
+                var geometry = new NetTopologySuite.IO.WKBReader().Read(await File.ReadAllBytesAsync(geometryPath));
                 return geometry.IsValid ? geometry : null;
             }
             catch
