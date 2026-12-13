@@ -55,6 +55,10 @@ static partial class VoronoiLab
     private static double Phase13Angle(Phase13Vector3 a, Phase13Vector3 b) =>
         Math.Atan2(Phase13Norm(Phase13Cross(a, b)), Math.Clamp(Phase13Dot(a, b), -1.0, 1.0));
 
+    private static double Phase13PointDistanceMeters(Coordinate a, Coordinate b) =>
+        Phase13EarthRadiusMeters * Phase13Angle(
+            ToPhase13UnitVector(a.X, a.Y), ToPhase13UnitVector(b.X, b.Y));
+
     private static double Phase13GeometryAreaKm2(Geometry geometry)
     {
         double Area(Geometry item)
@@ -1740,7 +1744,7 @@ static partial class VoronoiLab
             var correctedExact = exactMaskSet.Contains(key);
             var sourceEdgeCount = historicalPairCellEdgeCounts.GetValueOrDefault(key);
             var nearest = DistanceOp.NearestPoints(baselineA.Boundary, baselineB.Boundary);
-            var gapMeters = nearest.Length > 1 ? HaversineMeters(nearest[0], nearest[1]) : (double?)null;
+            var gapMeters = nearest.Length > 1 ? Phase13PointDistanceMeters(nearest[0], nearest[1]) : (double?)null;
             var correctedToleranceOnly = toleranceAdjacencies.Contains(key, StringComparer.Ordinal);
             var methodBExact = reconstructedTerritorialAdjacencies.Contains(key, StringComparer.Ordinal);
             var methodBToleranceOnly = reconstructedToleranceAdjacencies.Contains(key, StringComparer.Ordinal);
