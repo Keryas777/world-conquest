@@ -330,3 +330,14 @@ Le test WebKit initial a uniquement atteint la sélection erronée de catégorie
 Au run viewer-only suivant, `49052028683`, la recherche exacte `AE` et le chargement de la géométrie des 9 895 cellules ont été validés. Le test a ensuite échoué parce qu’il attendait le nombre de cellules dans le panneau de résultat, qui affichait normalement le masque sélectionné. L’artefact complet [16649509869](https://github.com/Keryas777/world-conquest/actions/runs/49052028683/artifacts/16649509869) pèse 71 432 550 octets (SHA-256 ZIP `e165be516629fe3990abac05093b64847ef41a534d72fede0d12f79adbcbea65`). Le test contrôle maintenant le compteur `canvas.dataset.phaseCellCount` déjà attendu et l’état coché de la couche, sans imposer au panneau de résultat un texte qui n’est pas son rôle. Ce dernier correctif attend une nouvelle CI viewer-only ; il ne relance ni le calcul C# ni la régénération des données.
 
 Le viewer autonome n’a pas été publié : les étapes de publication du workflow PR sont restées ignorées. L’accès par URL Safari nécessite encore une prévisualisation isolée avec contrôle d’accès, qui sera proposée après le test mobile complet.
+
+
+### Run 49052343322 — viewer-only WebKit mobile réussi
+
+Le workflow viewer-only [49052343322](https://github.com/Keryas777/world-conquest/actions/runs/49052343322), lancé sur le commit `fec1e1da1c517ce4d90c262b0aab7035961ba58b`, a réutilisé les données géographiques complètes déjà qualifiées. La validation JavaScript, la compilation Release, la préparation du viewer et le test Playwright WebKit mobile ont réussi ; le calcul géographique complet et la régénération des 9 895 cellules ont été ignorés. Le job est `150884115114`.
+
+Le test mobile confirme les modes de comparaison, les couches indépendantes, les métadonnées, la recherche GeoNames et territoriale, Douala, Abou Moussa, les filtres d’anomalies, la revue des adjacences, les cellules régénérées, le zoom, le déplacement et le pincement ; aucune erreur de page n’a été relevée.
+
+L’artefact final [16650465454](https://github.com/Keryas777/world-conquest/actions/runs/49052343322/artifacts/16650465454), nommé `global-frontier-phase13-complete`, pèse 71 432 550 octets (SHA-256 ZIP `afa6e38b888630666d6d70585f2c7f57fa49daf7190a65da705fde7e8b76da2e`). Son archive est valide et contient 23 fichiers : le viewer, les données et manifestes, les deux inventaires de villes, le graphe expérimental et les couches de diagnostic. Le HTML autonome `phase13-standalone.html` fait 110 523 135 octets (SHA-256 `ee3c80a459ccfe6c7ef0ec77980862eccfdc5e4c990129b361e2d983ceec7cc3`).
+
+Toutes les étapes de publication sont restées ignorées dans ce workflow de PR. Le viewer n’a donc pas été publié et aucune donnée de production n’a été remplacée. La PR #71 reste ouverte, en brouillon et non fusionnée. La seule étape restante pour un accès direct depuis Safari est l’autorisation de créer une prévisualisation isolée protégée par Cloudflare Access.
