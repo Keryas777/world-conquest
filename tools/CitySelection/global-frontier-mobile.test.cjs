@@ -227,9 +227,12 @@ async function main() {
       const requiredLayers = ['published', 'sourceCells', 'baseline', 'mask', 'rebuilt', 'cells', 'cities', 'allCities', 'coast', 'borders', 'adjacency', 'overlap', 'holes', 'components', 'invalid', 'gained', 'lost', 'cellCoverageGained', 'cellCoverageLost', 'cellTerritoryGained', 'cellTerritoryLost'];
       for (const layer of requiredLayers)
         assert.equal(await page.locator(`[data-phase-layer="${layer}"]`).count(), 1, `Missing independent ${layer} viewer layer`);
-      await page.locator('#phaseCategory').selectOption('world-cell-coverage');
+      await page.locator('#phaseCategory').selectOption('cell-coverage-gained');
       assert.ok(await page.locator('#phaseAnomaly option').count() > 1,
-        'Global coverage layer should reuse persisted per-territory C# geometries');
+        'Per-territory gained coverage should reuse persisted C# geometries');
+      await page.locator('#phaseCategory').selectOption('cell-coverage-lost');
+      assert.ok(await page.locator('#phaseAnomaly option').count() > 1,
+        'Per-territory lost coverage should reuse persisted C# geometries');
       await page.locator('#phaseCategory').selectOption('');
 
       await page.locator('#phaseCompare').selectOption('before');
