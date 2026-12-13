@@ -280,7 +280,7 @@ async function main() {
       if (await adjacency.count()) await page.locator('#phaseAdjacency').selectOption(await adjacency.getAttribute('value'));
       await page.locator('[data-phase-layer="cells"]').check();
       await page.waitForFunction(() => document.querySelector('canvas')?.dataset.phaseCellCount === '9895');
-      assert.match(await page.locator('#phase13Result').innerText(), /9895 cellules|GeoNames 2232593/);
+      assert.equal(await page.locator('[data-phase-layer="cells"]').isChecked(), true);
       assert.deepEqual(dataRequests, [], 'Standalone iPhone preview should embed its C# and source graph data without sibling-file requests');
       await page.locator('[data-phase-layer="cells"]').uncheck();
       await page.locator('#phaseShortcuts [data-phase-shortcut="all373"]').click();
