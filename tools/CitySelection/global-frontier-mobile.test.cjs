@@ -6,6 +6,8 @@ const { webkit, devices } = require('playwright');
 
 const root = path.resolve('data/generated/global-frontier-preview');
 const phase13 = fs.existsSync(path.join(root, 'global-frontier-inspection-manifest.json'));
+const cloudflareAssets = path.resolve('data/generated/global-frontier-preview-cloudflare');
+const phase13Cloudflare = phase13 && fs.existsSync(path.join(cloudflareAssets, 'index.html'));
 const mime = new Map([
   ['.html', 'text/html; charset=utf-8'],
   ['.json', 'application/json; charset=utf-8'],
@@ -180,14 +182,29 @@ async function main() {
 
   const server = http.createServer((request, response) => {
     const pathname = decodeURIComponent(new URL(request.url, 'http://localhost').pathname);
-    const file = path.resolve(root, `.${pathname}`);
-    if (!file.startsWith(`${root}${path.sep}`) && file !== path.join(root, 'index.html')) {
+    const assetPath = pathname === '/' ? '/index.html' : pathname;
+    const fileRoot = phase13Cloudflare ? cloudflareAssets : root;
+    const file = path.resolve(fileRoot, `.${assetPath}`);
+    if (!file.startsWith(`${fileRoot}${path.sep}`) && file !== path.join(fileRoot, 'index.html')) {
       response.writeHead(403).end();
       return;
     }
     fs.readFile(file, (error, content) => {
       if (error) { response.writeHead(404).end(); return; }
-      response.writeHead(200, { 'Content-Type': mime.get(path.extname(file)) || 'application/octet-stream' });
+      const extension = path.extname(file);
+      const headers = {
+        'Content-Type': mime.get(extension) || 'application/octet-stream',
+        'X-Content-Type-Options': 'nosniff',
+        'Referrer-Policy': 'no-referrer',
+        'X-Frame-Options': 'DENY',
+        'Cross-Origin-Resource-Policy': 'same-origin',
+        'Cache-Control': assetPath === '/index.html' ? 'private, no-store' : 'private, max-age=0, must-revalidate'
+      };
+      if (phase13Cloudflare && (extension === '.json' || extension === '.geojson')) {
+        headers['Content-Encoding'] = 'gzip';
+        headers['Vary'] = 'Accept-Encoding';
+      }
+      response.writeHead(200, headers);
       response.end(request.method === 'HEAD' ? undefined : content);
     });
   });
@@ -200,10 +217,22 @@ async function main() {
     const page = await context.newPage();
     const errors = [];
     const dataRequests = [];
+    const dataResponses = [];
     page.on('pageerror', error => errors.push(error.message));
     page.on('request', request => { if (/\.(json|geojson)(?:\?|$)/i.test(request.url())) dataRequests.push(request.url()); });
+    page.on('response', response => {
+      if (/\.(json|geojson)(?:\?|$)/i.test(response.url()))
+        dataResponses.push({ url: response.url(), status: response.status(), headers: response.headers() });
+    });
     const base = `http://127.0.0.1:${server.address().port}`;
-    await page.goto(`${base}/${phase13 ? 'phase13-standalone.html' : 'index.html'}`);
+    const initialResponse = await page.goto(`${base}/${phase13 && !phase13Cloudflare ? 'phase13-standalone.html' : ''}`);
+    if (phase13Cloudflare) {
+      assert.equal(initialResponse.status(), 200);
+      assert.equal((await initialResponse.headers())['cache-control'], 'private, no-store');
+      assert.equal((await initialResponse.headers())['x-frame-options'], 'DENY');
+      assert.equal(dataRequests.some(url => /global-frontier-inspection-/.test(url)), false,
+        'Phase 1.3 diagnostic layers should remain lazy until their panel is opened');
+    }
     await page.waitForFunction(() => document.querySelector('#status')?.textContent.includes('cellules source'));
     if (!phase13) await page.waitForFunction(() => document.querySelectorAll('#anomaly option').length > 1);
 
@@ -222,6 +251,12 @@ async function main() {
       await page.locator('#phase13Toggle').click();
       await page.waitForFunction(() => !document.querySelector('#phase13Panel')?.classList.contains('hidden'));
       await page.waitForFunction(() => document.querySelector('#phase13Metadata')?.textContent.includes('9895 cellules'));
+      if (phase13Cloudflare) {
+        const loadedLayers = dataRequests.filter(url => /global-frontier-inspection-/.test(url));
+        assert.ok(loadedLayers.length >= 8, 'Opening the Phase 1.3 panel should fetch its separate layers on demand');
+        assert.equal(dataRequests.some(url => /global-frontier-experimental-voronoi-graph\.json/.test(url)), false,
+          'The large rebuilt cell graph should remain lazy until its layer is enabled');
+      }
       assert.match(await page.locator('#phase13Metadata').innerText(), /SHA .*·.*243\/243 territoires égaux/);
       assert.match(await page.locator('.phase-legend').innerText(), /Distances sphériques indicatives.*hautes latitudes.*antiméridien/);
       const requiredLayers = ['published', 'sourceCells', 'baseline', 'mask', 'rebuilt', 'cells', 'cities', 'allCities', 'coast', 'borders', 'adjacency', 'overlap', 'holes', 'components', 'invalid', 'gained', 'lost', 'cellCoverageGained', 'cellCoverageLost', 'cellTerritoryGained', 'cellTerritoryLost'];
@@ -281,7 +316,23 @@ async function main() {
       await page.locator('[data-phase-layer="cells"]').check();
       await page.waitForFunction(() => document.querySelector('canvas')?.dataset.phaseCellCount === '9895');
       assert.equal(await page.locator('[data-phase-layer="cells"]').isChecked(), true);
-      assert.deepEqual(dataRequests, [], 'Standalone iPhone preview should embed its C# and source graph data without sibling-file requests');
+      if (phase13Cloudflare) {
+        assert.equal(dataRequests.filter(url => /global-frontier-experimental-voronoi-graph\.json/.test(url)).length, 1,
+          'The rebuilt cell graph should be fetched only when its layer is enabled');
+        assert.ok(dataResponses.length > 0, 'The multi-file viewer should receive its data responses');
+        const deliveredAssets = dataResponses.filter(item => item.status === 200);
+        assert.ok(deliveredAssets.length > 0 && deliveredAssets.every(item => item.headers['content-encoding'] === 'gzip'),
+          'Every delivered JSON and GeoJSON asset should decode from a successful gzip response');
+        assert.ok(deliveredAssets.some(item => item.headers['content-type']?.startsWith('application/geo+json')),
+          'GeoJSON layers should retain their correct media type');
+        assert.ok(deliveredAssets.some(item => item.headers['cache-control'] === 'private, max-age=0, must-revalidate'),
+          'Data responses should not be shared-cacheable and should be revalidated');
+        assert.ok(dataResponses.every(item => item.status === 200 ||
+          /\/(global-frontier-results|global-frontier-reconstruction-summary)\.json$/.test(item.url)),
+        'Only the viewer’s optional comparison summary files may be absent from this Phase 1.3 package');
+      } else {
+        assert.deepEqual(dataRequests, [], 'Standalone iPhone preview should embed its C# and source graph data without sibling-file requests');
+      }
       await page.locator('[data-phase-layer="cells"]').uncheck();
       await page.locator('#phaseShortcuts [data-phase-shortcut="all373"]').click();
       assert.equal(await page.locator('[data-phase-layer="cities"]').isChecked(), true);
@@ -329,7 +380,7 @@ async function main() {
     assert.deepEqual(errors, [], `Browser errors: ${errors.join('; ')}`);
     await context.close();
     process.stdout.write(phase13
-      ? 'Playwright WebKit mobile passed: Phase 1.3 comparison modes, independent layers, metadata, GeoNames and territory search, Douala, Abu Musa, anomaly filters, adjacency review, regenerated cells, zoom, pan/pinch, and no page errors.\n'
+      ? `Playwright WebKit mobile passed: Phase 1.3 comparison modes, independent layers, metadata, GeoNames and territory search, Douala, Abu Musa, anomaly filters, adjacency review, regenerated cells, zoom, pan/pinch, ${phase13Cloudflare ? 'lazy multi-file gzip loading and static response headers' : 'standalone asset embedding'}, and no page errors.\n`
       : 'Playwright WebKit mobile passed: original map, four modes, adaptive reconstructed cells, anomaly list, zoom controls, pan/pinch pointer handlers, and no page errors.\n');
   } finally {
     if (browser) await browser.close();
@@ -338,3 +389,4 @@ async function main() {
 }
 
 main().catch(error => { console.error(error); process.exitCode = 1; });
+

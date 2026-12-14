@@ -364,3 +364,35 @@ Toutes les étapes de publication sont restées ignorées dans ce workflow de PR
 - L’adresse autorisée du brief est restée sous forme de placeholder. L’adresse de la session Cloudflare n’a pas été utilisée comme substitut. L’application Access n’est donc pas configurée et aucune donnée géographique n’a été publiée.
 - Prochaine étape après confirmation de l’adresse exacte : créer un Worker dédié `world-conquest-preview`, appliquer à toutes ses URL une règle Access limitée à cette seule adresse, vérifier d’abord le refus anonyme, puis téléverser les fichiers comprimés issus exclusivement de l’artefact vérifié.
 - Après publication, contrôler les réponses HTTP et le chargement authentifié dans le viewer. En cas d’échec de la protection, retirer ou ne pas joindre les fichiers géographiques au déploiement.
+
+
+## Prévisualisation Cloudflare — checkpoint de distribution du 14 décembre 2026
+
+### Source et périmètre
+
+- La préparation réutilise exclusivement l’artefact déjà qualifié `global-frontier-phase13-complete`, Actions `16650705162`, SHA-256 ZIP `b8c3ff66eeccd00395c7ed10c72b5a643c029bc94e352efc43d229bd8aff64c7`.
+- Le graphe publié conserve les 9 895 cellules et les 243 territoires. La source `index.html` conserve le blob Git `0f3c55fb5f4f7beec3a5997f90c8f6b9897960f1`. Les entrées de manifeste et les empreintes SHA-256 sont contrôlées avant compression.
+- Aucun calcul géographique, aucune reconstruction, aucune correction de frontière et aucune nouvelle validation géographique n’ont été exécutés.
+
+### Paquet statique prévu
+
+- Le script `tools/CitySelection/package-global-frontier-cloudflare.cjs` prépare un `index.html` multi-fichiers et onze couches JSON/GeoJSON indépendantes, aux noms attendus par le viewer.
+- Les onze couches totalisent 111 753 671 octets non comprimés et 34 850 140 octets après gzip niveau 9. La plus grosse couche est `global-frontier-inspection-territories.geojson` à 16 332 606 octets comprimés ; chacune reste sous la limite de 25 MiB par fichier.
+- Les onze couches passent le contrôle gzip/dégzip octet pour octet. Le manifeste confirme 9 décimales de précision, 9 895 cellules et 243 territoires. La page HTML n’est pas modifiée et les grandes données restent chargées à la demande par le viewer.
+- Le test mobile existant a été étendu pour charger le paquet compressé dans WebKit, contrôler les types MIME, `Content-Encoding`, les en-têtes de cache, le chargement différé du panneau et du graphe expérimental, les fonctionnalités du viewer et les erreurs JavaScript. La qualification CI de cette extension reste à exécuter.
+
+### Infrastructure et sécurité Cloudflare
+
+- L’inventaire en lecture seule n’a trouvé aucune ressource Worker, Pages, domaine ou Access World Conquest à réutiliser. Les ressources recensées appartiennent à d’autres projets et ne sont pas touchées.
+- La structure de déploiement préparée utilise le Worker statique dédié `world-conquest-preview`, `workers.dev` comme seule URL, les URL de prévisualisation désactivées, aucun domaine personnalisé, aucun routage, aucune base de données, aucun bucket et aucune API métier.
+- Les couches sont envoyées comme octets gzip sous leurs URL `.json`/`.geojson` habituelles, avec les en-têtes `Content-Encoding`, `Vary`, les types MIME explicites, la protection contre le sniffing et une revalidation privée. Les assets statiques correspondants ne passent pas par l’exécution Worker ; les URL absentes donnent un 404.
+- Cloudflare documente les requêtes de Static Assets comme gratuites et illimitées, sans frais additionnels de stockage. Aucun abonnement, produit payant ou changement de facturation n’a été demandé. Les endpoints de lecture du profil/abonnement de facturation ne sont pas autorisés à cette session ; leur état n’est donc pas revendiqué.
+- Le Worker devra rester sans URL publique pendant la création. Une politique Access de portée Worker autorisant une seule adresse confirmée sera appliquée avant l’activation de `workers.dev` et avant l’envoi des données. Les tests anonymes couvriront `/`, `/voronoi-graph.json` et une couche `.geojson` directement.
+
+### État sauvegardé et reprise exacte
+
+- Une vérification locale du paquet a réussi : onze gzip réversibles, empreintes des entrées cohérentes, taille par fichier sous la limite et viewer multi-fichiers source identifié. La vérification JavaScript locale (`node --check`) passe pour le script de paquet et le test mobile.
+- Le test mobile local a validé ses contrôles préalables de données, mais n’a pas pu lancer le navigateur : l’exécutable WebKit Playwright n’est pas installé dans cet environnement. La CI existante installe WebKit avant de lancer ce test ; sa nouvelle qualification reste la vérification comportementale requise.
+- Aucun Worker, domaine ou Access application n’a encore été créé ; aucun fichier géographique n’a été téléversé. Aucun secret n’a été ajouté à GitHub.
+- L’adresse fournie pour la règle Access reste un placeholder. Ne pas la remplacer par l’adresse du profil Cloudflare.
+- Le point de reprise est : publier ces changements sur la branche existante `work/world-frontier-finalization`, attendre la CI viewer-only qui doit réutiliser l’artefact complet existant, puis poursuivre l’Access et le déploiement uniquement après réception de l’adresse exacte. La PR #71 doit rester ouverte, en brouillon et non fusionnée.
