@@ -252,8 +252,19 @@ async function main() {
       await page.waitForFunction(() => !document.querySelector('#phase13Panel')?.classList.contains('hidden'));
       await page.waitForFunction(() => document.querySelector('#phase13Metadata')?.textContent.includes('9895 cellules'));
       if (phase13Cloudflare) {
-        const loadedLayers = dataRequests.filter(url => /global-frontier-inspection-/.test(url));
-        assert.ok(loadedLayers.length >= 8, 'Opening the Phase 1.3 panel should fetch its separate layers on demand');
+        const expectedPanelAssets = [
+          'global-frontier-inspection-territories.geojson',
+          'global-frontier-inspection-topology.geojson',
+          'global-frontier-inspection-diagnostics.geojson',
+          'global-frontier-inspection-cell-coverage.geojson',
+          'global-frontier-inspection-world-coverage.geojson',
+          'global-frontier-inspection-manifest.json',
+          'global-frontier-city-mask-inventory-before.json',
+          'global-frontier-city-mask-inventory.json'
+        ];
+        for (const asset of expectedPanelAssets)
+          assert.ok(dataRequests.some(url => url.endsWith(`/${asset}`)),
+            `Opening the Phase 1.3 panel should fetch ${asset} on demand`);
         assert.equal(dataRequests.some(url => /global-frontier-experimental-voronoi-graph\.json/.test(url)), false,
           'The large rebuilt cell graph should remain lazy until its layer is enabled');
       }
