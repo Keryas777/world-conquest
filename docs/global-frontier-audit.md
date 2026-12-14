@@ -341,3 +341,26 @@ Le test mobile confirme les modes de comparaison, les couches indépendantes, le
 L’artefact final [16650465454](https://github.com/Keryas777/world-conquest/actions/runs/49052343322/artifacts/16650465454), nommé `global-frontier-phase13-complete`, pèse 71 432 550 octets (SHA-256 ZIP `afa6e38b888630666d6d70585f2c7f57fa49daf7190a65da705fde7e8b76da2e`). Son archive est valide et contient 23 fichiers : le viewer, les données et manifestes, les deux inventaires de villes, le graphe expérimental et les couches de diagnostic. Le HTML autonome `phase13-standalone.html` fait 110 523 135 octets (SHA-256 `ee3c80a459ccfe6c7ef0ec77980862eccfdc5e4c990129b361e2d983ceec7cc3`).
 
 Toutes les étapes de publication sont restées ignorées dans ce workflow de PR. Le viewer n’a donc pas été publié et aucune donnée de production n’a été remplacée. La PR #71 reste ouverte, en brouillon et non fusionnée. La seule étape restante pour un accès direct depuis Safari est l’autorisation de créer une prévisualisation isolée protégée par Cloudflare Access.
+
+
+## Prévisualisation privée — point de reprise du 14 décembre 2026
+
+### Résultats géographiques et viewer
+
+- La PR #71 reste ouverte, en brouillon et non fusionnée. Le HEAD vérifié est `e9e9a6855686014961016b2ffbcd1da6716ba111`.
+- Le run viewer-only #49052852986 a réussi, y compris le contrôle mobile Playwright WebKit. Il a réutilisé les données Phase 1.3 ; aucune reconstruction géographique n’a été relancée.
+- L’artefact `global-frontier-phase13-complete` (ID GitHub Actions `16650705162`) a été téléchargé. Son SHA-256 est `b8c3ff66eeccd00395c7ed10c72b5a643c029bc94e352efc43d229bd8aff64c7`, identique à la référence fournie.
+- L’archive contient le viewer externe `index.html` et les couches utilisées par le paquet autonome. La version autonome fait 110 523 135 octets. L’inspection et la compression exploratoire portent uniquement sur les fichiers déjà validés de cet artefact ; aucune cellule ni géométrie n’a été recalculée ou corrigée.
+
+### Inspection Cloudflare en lecture seule
+
+- L’inspection a utilisé le compte Cloudflare principal. Aucune ressource n’a été créée, modifiée ou supprimée, aucun abonnement n’a été changé.
+- Aucun Worker, projet Pages, domaine ou application Access dédié à World Conquest n’existe. Le compte dispose d’un sous-domaine `workers.dev`.
+- Les ressources Pages et Access présentes appartiennent à d’autres projets ; elles ne seront pas réutilisées. Aucune zone personnalisée n’est configurée.
+- La documentation Cloudflare actuelle confirme qu’Access peut protéger un Worker individuel sur son URL `workers.dev`, ses versions et ses URL de prévisualisation. Les Static Assets permettent une distribution multi-fichiers sans base de données ni API métier supplémentaire.
+
+### Blocage et reprise exacte
+
+- L’adresse autorisée du brief est restée sous forme de placeholder. L’adresse de la session Cloudflare n’a pas été utilisée comme substitut. L’application Access n’est donc pas configurée et aucune donnée géographique n’a été publiée.
+- Prochaine étape après confirmation de l’adresse exacte : créer un Worker dédié `world-conquest-preview`, appliquer à toutes ses URL une règle Access limitée à cette seule adresse, vérifier d’abord le refus anonyme, puis téléverser les fichiers comprimés issus exclusivement de l’artefact vérifié.
+- Après publication, contrôler les réponses HTTP et le chargement authentifié dans le viewer. En cas d’échec de la protection, retirer ou ne pas joindre les fichiers géographiques au déploiement.
