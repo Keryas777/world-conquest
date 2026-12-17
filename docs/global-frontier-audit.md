@@ -412,3 +412,31 @@ Toutes les étapes de publication sont restées ignorées dans ce workflow de PR
 - Le déploiement reste bloqué sur l’adresse exacte à placer dans la politique Access. Après réception, appliquer une règle de portée Worker limitée à cette adresse, vérifier les refus anonymes sur la racine et deux fichiers géographiques, puis seulement mettre en ligne l’artefact `16817694122`. Réaliser ensuite le contrôle authentifié dans Safari et consigner l’URL et la référence du déploiement.
 
 Références Cloudflare utilisées pour la suite : [protection Access d’un Worker](https://developers.cloudflare.com/workers/configuration/cloudflare-access/), [distribution et coût des Static Assets](https://developers.cloudflare.com/workers/static-assets/billing-and-limitations/), [en-têtes des assets](https://developers.cloudflare.com/workers/static-assets/headers/), [upload direct](https://developers.cloudflare.com/workers/static-assets/direct-upload/) et [tarifs Zero Trust](https://www.cloudflare.com/plans/zero-trust-services/).
+
+
+## Publication privée du viewer — 17 décembre 2026
+
+La publication du viewer de contrôle de la phase 1.3 est active. La PR #71 reste ouverte en brouillon et non fusionnée. Aucun calcul géographique n’a été relancé.
+
+### Artefact et déploiement
+
+- Artefact qualifié `16817694122` de la campagne existante.
+- SHA-256 de l’archive ZIP `76e9ad1b3d035ac0b56561dd47b7387ab3cf1190922a2ed1edd71fec6bc2e221`.
+- Test ZIP réussi. Les 12 fichiers ont été comparés octet par octet aux fichiers extraits. Les données gzip ont également passé la vérification de décompression.
+- Le connecteur limite les requêtes à 4 Mio. Les fichiers volumineux ont été découpés en fragments de 1 500 000 octets au maximum. La concaténation locale de chaque fichier a été comparée à l’original. Les 33 assets ont été acceptés par Cloudflare avec un jeton de fin d’envoi.
+- Le Worker existant `world-conquest-preview` reconstitue les fichiers à la lecture. Son modèle est consigné dans `cloudflare/world-conquest-preview/worker.js`. Les trois valeurs d’authentification doivent être renseignées depuis la configuration privée avant déploiement.
+- Déploiement Cloudflare `e6506566-50cc-4aef-bd07-a68cec77cb27`, version `39f629d4-f3e2-41d3-a461-8169067db3be` à 100 %.
+- [Viewer privé](https://world-conquest-preview.deliriousfan7.workers.dev/).
+
+### Protection et vérifications
+
+- Application Access existante `afa4985f-4323-4d88-a9c8-bf8732e999d2`, associée au Worker. Politique `cc285c01-a843-44ca-b80b-c1c19201ab1e` limitée à l’adresse confirmée par le propriétaire. One-Time PIN est le seul fournisseur autorisé. L’adresse n’est pas reproduite dans ce journal.
+- Les URL de prévisualisation sont désactivées. Aucun domaine personnalisé n’a été retourné pour ce Worker. Le code limite également l’hôte accepté.
+- Avant l’envoi géographique, le diagnostic a vérifié la signature du jeton, son émetteur, son audience, sa durée et l’identité autorisée. Les essais internes avec jeton absent ou falsifié ont été refusés.
+- Le Worker s’exécute avant les assets et vérifie le jeton signé avant de servir un fichier. Une navigation directe vers un fragment interne a renvoyé « Not found ». Les réponses utilisent un cache privé sans stockage.
+- Le navigateur a chargé le viewer, ouvert le panneau de contrôle géographique et activé les cellules publiées. Le panneau affiche 9 895 cellules et 243/243 territoires. La session Access existante a suffi. Une nouvelle saisie de PIN n’a pas été testée.
+- Les commandes de comparaison historiques de la barre supérieure restent désactivées avec cet artefact, qui ne contient pas les fichiers de résultats historiques correspondants. Le panneau de contrôle de la phase 1.3 est disponible.
+
+### Coût et périmètre
+
+Aucun abonnement ni produit payant n’a été activé. Les assets statiques sont gratuits selon la documentation Cloudflare, tandis que les invocations du Worker suivent le forfait du compte. La lecture des abonnements a été refusée par l’API avec HTTP 403. Le forfait et la facturation effective n’ont donc pas pu être vérifiés indépendamment. Aucun réglage d’un autre projet n’a été modifié.
