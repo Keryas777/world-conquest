@@ -1,0 +1,19 @@
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+  X-Frame-Options: DENY
+  Cross-Origin-Resource-Policy: same-origin
+/
+  Cache-Control: private, no-store
+/index.html
+  Cache-Control: private, no-store
+/*.json
+  Content-Type: application/json; charset=utf-8
+  Content-Encoding: gzip
+  Vary: Accept-Encoding
+  Cache-Control: private, max-age=0, must-revalidate
+/*.geojson
+  Content-Type: application/geo+json; charset=utf-8
+  Content-Encoding: gzip
+  Vary: Accept-Encoding
+  Cache-Control: private, max-age=0, must-revalidate
