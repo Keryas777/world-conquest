@@ -180,6 +180,12 @@ async function main() {
         `${method} must explain why its topology is not validated`);
   }
 
+  if(phase13){
+    await require('../../cloudflare/world-conquest-preview/mobile-ux.test.cjs').run({
+      root,cloudflareAssets:phase13Cloudflare?cloudflareAssets:null
+    });
+    return;
+  }
   const server = http.createServer((request, response) => {
     const pathname = decodeURIComponent(new URL(request.url, 'http://localhost').pathname);
     const assetPath = pathname === '/' ? '/index.html' : pathname;
@@ -400,4 +406,5 @@ async function main() {
 }
 
 main().catch(error => { console.error(error); process.exitCode = 1; });
+
 

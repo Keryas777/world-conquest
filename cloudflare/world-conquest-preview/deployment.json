@@ -12,7 +12,7 @@
     "mustBeVerifiedBeforeAssetsUpload": true
   },
   "assets": {
-    "runWorkerFirst": false,
+    "runWorkerFirst": true,
     "htmlHandling": "auto-trailing-slash",
     "notFoundHandling": "none",
     "workerFallback": "worker.js"

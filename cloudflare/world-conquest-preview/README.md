@@ -1,19 +1,21 @@
 # World Conquest private preview
 
-This deployment serves the validated Phase 1.3 viewer and its existing export files as Cloudflare Workers Static Assets. It does not rebuild geographic data, create a database, or add an API.
+The existing `world-conquest-preview` Worker serves the Phase 1.3 viewer and the qualified export from artifact 16817694122. The Worker runs before every asset request and verifies the Cloudflare Access JWT signature, issuer, audience, expiry and allowed identity. The public host is fixed in the template. Unknown paths and internal fragments are denied. Preview URLs and custom routes remain disabled.
 
-## Distribution
+## Viewer and data
 
-Run `tools/CitySelection/package-global-frontier-cloudflare.cjs <phase13-artifact-directory> <output-directory>` against the completed `global-frontier-phase13-complete` Actions artifact. It verifies the original manifests and SHA-256 values, retains the validated 9-decimal geometry, gzip-compresses each data file independently, and writes the source `index.html` without modification. The compressed bytes keep the original `.json` and `.geojson` URL names; the response headers declare gzip so Safari transparently decompresses them.
+The source is `docs/global-frontier-lab.html`. The mobile sheet does not own the map view. The viewer keeps the existing diagnostic layers and loads the large experimental cell graph only when selected. The spatial index, simplified Path2D caches and temporary overscan raster affect drawing only. The canonical GeoJSON is unchanged.
 
-The deployment package contains only `index.html` and the eleven data files requested by the viewer. `headers.txt` is passed as the Workers Static Assets `_headers` configuration. `worker.js` returns a private 404 for unknown paths. Matching static asset requests bypass Worker execution.
+Run `tools/CitySelection/package-global-frontier-cloudflare.cjs <qualified-export-directory> <output-directory>` from the repository root. The packager checks the qualified manifests, graph hash, 9,895 cells and 243 territories, then compresses the existing files. The viewer index must match the current source. No geographic calculation is performed by this command.
 
-## Access and URL scope
+The deployed Worker streams the existing compressed assets from private fragments and returns private, no-store responses. The private template placeholders must be populated from the existing Access configuration when uploading. Never commit the identity, tokens or upload JWTs.
 
-Create the Worker with `workers_dev` disabled and without routes or custom domains. Attach a Worker-level Cloudflare Access application that allows only the one email address confirmed by the owner. Use Cloudflare One-time PIN as the identity provider. Verify that anonymous requests to `/`, `/voronoi-graph.json`, and a `.geojson` layer reveal no bytes. Only then enable the Worker `workers.dev` URL and upload the static assets. Keep preview URLs disabled and do not add other domains or routes.
+## Qualification
 
-The Access rule targets the Worker itself, so the rule covers its workers.dev hostname and all asset paths. Do not publish the destination email, Access tokens, upload JWTs, or other credentials in this repository.
+The existing viewer-only workflow reuses the qualified artifact. The WebKit regression suite is `cloudflare/world-conquest-preview/mobile-ux.test.cjs`. The repeatable benchmark is `cloudflare/world-conquest-preview/performance.test.cjs`. It accepts `WC_VIEWER`, `WC_ASSETS`, `WC_BENCH_FRAMES`, `WC_BENCH_SIZES` and `WC_BENCH_GESTURES`. Install Playwright WebKit in the test environment first.
 
-## Cost and reuse
+The benchmark reports animation-frame rate, frame intervals, JavaScript render and dispatch times, full and bitmap render counts, geometry and vertex counts, and heap size when the browser exposes it. It cannot measure GPU time or prove performance on a physical iPhone. Use Safari on an iPhone for the final physical check.
 
-Static asset requests and storage have no additional charge under Cloudflare Workers Static Assets. The package invokes no database, R2 bucket, paid plan, or business-logic API. Future World Conquest labs may use the same private Worker and Access boundary after an explicit data/package review; do not put unrelated project data in this preview.
+## Deployment and cost
+
+The existing Worker and Access application are reused. The only allowed identity is configured privately with One-Time PIN. Static asset requests use the existing free configuration. No paid product or subscription is created. Worker requests remain subject to the account's plan and limits. See the technical journal for deployment and verification references.

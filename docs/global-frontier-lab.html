@@ -6,46 +6,72 @@
 <meta name="theme-color" content="#101827">
 <title>World Conquest · Comparaison mondiale des frontières</title>
 <style>
-:root{color-scheme:dark;font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:#101827;color:#f8fafc}*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden}#map{position:absolute;inset:0;background:#dbe4ea;touch-action:none}canvas{display:block;width:100%;height:100%;touch-action:none}.top{position:absolute;top:calc(8px + env(safe-area-inset-top));left:10px;right:10px;z-index:2;max-width:760px;padding:10px 12px;border:1px solid #475569;border-radius:14px;background:rgba(15,23,42,.96);box-shadow:0 5px 22px #0005}.title{font-size:15px;font-weight:800}.status{margin-top:3px;color:#cbd5e1;font-size:11px}.warning{color:#fbbf24}.toolbar{display:flex;gap:6px;align-items:center;overflow-x:auto;margin-top:8px;padding-bottom:2px;scrollbar-width:thin}.toolbar select,.toolbar button,.controls button{min-height:40px;border:1px solid #64748b;border-radius:10px;background:#1e293b;color:white;font:inherit}.toolbar select{padding:0 8px;flex:1;min-width:115px}.toolbar button{padding:0 10px;white-space:nowrap;font-size:12px;font-weight:700}.toolbar button.active,.toolbar button[aria-pressed="true"]{background:#b91c1c;border-color:#fecaca}.controls{position:absolute;right:10px;bottom:calc(10px + env(safe-area-inset-bottom));z-index:3;display:flex;flex-direction:column;gap:6px}.controls button{width:48px;height:48px;background:rgba(15,23,42,.96);font-size:22px;font-weight:800}.card{position:absolute;left:10px;bottom:calc(10px + env(safe-area-inset-bottom));z-index:2;max-width:min(72vw,460px);max-height:32vh;overflow:auto;padding:8px 10px;border:1px solid #64748b;border-radius:12px;background:rgba(15,23,42,.94);font-size:11px;line-height:1.4;pointer-events:none}.card strong{font-size:12px}.legend{color:#cbd5e1}.pair{color:#f8fafc}.measure{color:#cbd5e1}.fallback{position:absolute;inset:50% 20px auto;transform:translateY(-50%);z-index:4;text-align:center;padding:16px;border-radius:14px;background:#111827;color:#f8fafc}.hidden{display:none}@media(min-width:850px){.top{left:16px;right:auto}.card{left:auto;right:76px;bottom:16px;max-width:500px}.controls{right:16px;bottom:16px}}
-.phase-panel{position:absolute;z-index:5;top:calc(145px + env(safe-area-inset-top));left:8px;right:62px;max-width:440px;max-height:54vh;overflow:auto;padding:10px;border:1px solid #64748b;border-radius:14px;background:rgba(15,23,42,.97);box-shadow:0 8px 28px #0008;font-size:11px;line-height:1.35;touch-action:pan-y}.phase-head{display:flex;align-items:center;justify-content:space-between;font-size:13px;font-weight:800}.phase-head button,.phase-panel button,.phase-panel select,.phase-panel input{min-height:36px;border:1px solid #64748b;border-radius:8px;background:#1e293b;color:#f8fafc;font:inherit}.phase-head button,.phase-panel button{padding:4px 8px}.phase-panel select,.phase-panel input{width:100%;padding:5px 8px;margin-top:5px}.phase-panel fieldset{margin:8px 0;padding:7px;border:1px solid #475569;border-radius:8px}.phase-panel legend{color:#cbd5e1}.phase-layers{display:grid;grid-template-columns:1fr 1fr;gap:4px 8px}.phase-layers label{display:flex;align-items:center;gap:5px;min-height:28px}.phase-layers input{width:auto;min-height:auto;margin:0;accent-color:#38bdf8}.phase-row{display:grid;grid-template-columns:1fr 1fr;gap:5px}.phase-shortcuts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;margin-top:7px}.phase-shortcuts button{font-size:10px}.phase-meta{margin-top:6px;color:#cbd5e1;overflow-wrap:anywhere}.phase-result{margin-top:5px;color:#e2e8f0}.phase-legend{color:#cbd5e1;margin-top:5px}.phase-panel button.active{background:#0369a1;border-color:#7dd3fc}@media(min-width:850px){.phase-panel{top:16px;left:auto;right:76px;width:420px;max-height:70vh}}
+:root{color-scheme:dark;font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:#102739;color:#f8fafc}
+*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;overscroll-behavior:none}
+#map{position:fixed;inset:0;background:#18374c}canvas{display:block;width:100%;height:100%;touch-action:none}
+button,select,input{font:inherit;color:inherit}button,select,input[type=search]{border:1px solid #53677d;background:#203247;border-radius:10px}
+button{min-height:44px;padding:6px 11px;font-weight:650;cursor:pointer}button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid #7dd3fc;outline-offset:2px}
+button[aria-pressed=true],button.active{background:#075985;border-color:#7dd3fc}button:disabled,select:disabled{opacity:.55;cursor:not-allowed}
+.top{position:fixed;z-index:2;top:calc(6px + env(safe-area-inset-top));left:8px;right:8px;display:flex;align-items:center;gap:6px;max-width:640px;padding:5px;border:1px solid #53677d;border-radius:14px;background:#101d2eee;box-shadow:0 3px 14px #0005}
+.title{font-weight:800;font-size:12px;flex:1;min-width:0;padding-left:4px;line-height:1.15}.top button{font-size:13px;padding:5px 9px;white-space:nowrap}
+.status,.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap}
+.controls{position:fixed;z-index:2;right:8px;top:calc(64px + env(safe-area-inset-top));display:flex;flex-direction:column;gap:5px}
+.controls button{width:44px;height:44px;padding:0;font-size:21px;background:#101d2eee}
+.card{position:fixed;z-index:2;left:8px;bottom:calc(8px + env(safe-area-inset-bottom));max-width:calc(100% - 65px);padding:7px 10px;border:1px solid #53677d;border-radius:10px;background:#101d2eee;font-size:12px;line-height:1.35;pointer-events:none}
+.phase-panel{position:fixed;z-index:5;bottom:0;left:0;right:0;max-height:52vh;max-height:52dvh;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;padding:8px 12px calc(12px + env(safe-area-inset-bottom));border:1px solid #53677d;border-radius:18px 18px 0 0;background:#101d2ef7;box-shadow:0 -4px 24px #0006;font-size:14px;touch-action:pan-y}
+.phase-head{position:sticky;top:-8px;z-index:2;background:#101d2e;display:flex;align-items:center;justify-content:space-between;font-size:16px;font-weight:750;gap:8px}.phase-head button{width:44px;font-size:21px}
+.presets,.phase-layers,.phase-row,.phase-shortcuts,.toolbar{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.presets button,.phase-shortcuts button,.toolbar button{font-size:13px;white-space:normal;overflow-wrap:anywhere}
+.phase-panel details{margin-top:9px;border-top:1px solid #405269;padding-top:7px}.phase-panel summary{cursor:pointer;min-height:38px;padding:8px 2px;font-weight:650}
+.phase-panel select,.phase-panel input[type=search]{width:100%;min-height:42px;padding:5px 8px;margin-top:5px}
+.phase-panel fieldset{margin:7px 0;padding:7px;border:1px solid #53677d;border-radius:10px;min-width:0}
+.phase-layers label{display:flex;align-items:center;gap:6px;min-height:42px;font-size:13px;overflow-wrap:anywhere}
+.phase-layers input{width:18px;height:18px;flex:none;accent-color:#38bdf8}
+.phase-meta,.phase-legend,.phase-result{margin:6px 0;color:#cbd5e1;overflow-wrap:anywhere;font-size:12px;line-height:1.45}
+.warning{color:#fbbf24}.hidden{display:none!important}.fallback{position:fixed;inset:40% 15px auto;z-index:4;padding:14px;background:#101d2e;border-radius:12px}
+#mapOnlyExit{position:fixed;z-index:4;top:calc(8px + env(safe-area-inset-top));left:8px}
+body.map-only .top,body.map-only .card,body.map-only .phase-panel,body.panel-open .card{display:none!important}
+body.map-only .controls{top:calc(8px + env(safe-area-inset-top))}
+@media(min-width:850px){.top{left:16px;right:auto;min-width:370px}.phase-panel{left:auto;right:16px;bottom:16px;width:420px;max-height:76vh;border-radius:16px}.controls{right:16px}.card{left:16px;bottom:16px}}
 </style>
 </head>
 <body>
 <main id="map"><canvas id="canvas" aria-label="Carte mondiale des cellules et frontières territoriales"></canvas></main>
-<section class="top" aria-label="Commandes de comparaison">
-  <div class="title">WORLD CONQUEST · FRONTIÈRES MONDIALES</div>
-  <div class="status" id="status">Chargement des géométries…</div>
-  <div class="toolbar">
-    <button id="world" type="button" class="active">Monde</button>
-    <select id="pair" aria-label="Frontière à examiner"></select>
-    <select id="anomaly" aria-label="Accès direct aux anomalies"><option value="">Anomalies de la campagne</option></select>
-    <button id="reconstruct" type="button" aria-label="Afficher les cellules produites par la méthode prioritaire Adaptatif" aria-pressed="false">Prioritaire · cellules Adaptatif</button>
-    <button id="original" type="button">Originale</button>
-    <button id="ref40" type="button">40 · 0,040°</button>
-    <button id="ref85" type="button">85 · 0,085°</button>
-    <button id="protected" type="button">Angles protégés</button>
-    <button id="adaptive" type="button" title="Orientation expérimentale prioritaire, non validée définitivement">Adaptatif · prioritaire</button>
-    <button id="phase13Toggle" type="button" aria-pressed="false">Contrôle géographique · phase 1.3</button>
-  </div>
-</section>
-<aside class="card" id="details" aria-live="polite"></aside>
+<header class="top" aria-label="Commandes de carte">
+  <div class="title">WORLD CONQUEST</div>
+  <span class="status" id="status">Chargement des géométries…</span>
+  <button id="quickCompare" type="button" aria-label="Basculer entre masques avant et corrigés">Avant / après</button>
+  <button id="phase13Toggle" type="button" aria-pressed="false" aria-controls="phase13Panel">Couches</button>
+  <button id="mapOnly" type="button" aria-label="Plein écran cartographique">⛶</button>
+</header>
+<aside class="card" id="mapMode" aria-live="polite">Carte originale</aside>
 <aside class="phase-panel hidden" id="phase13Panel" aria-label="Panneau de qualification géographique">
-  <div class="phase-head"><span>Qualification géographique · données C#</span><button id="phase13Close" type="button" aria-label="Fermer le panneau">×</button></div>
-  <div class="phase-meta" id="phase13Metadata">Chargement différé des couches expérimentales.</div>
+  <div class="phase-head"><span>Couches de la carte</span><button id="phase13Close" type="button" aria-label="Fermer le panneau">×</button></div>
+  <div class="presets" aria-label="Préréglages">
+    <button type="button" data-preset="original">Carte originale</button>
+    <button type="button" data-preset="before">Masques avant</button>
+    <button type="button" data-preset="after">Masques corrigés</button>
+    <button type="button" data-preset="rebuilt">Reconstruction B</button>
+    <button type="button" data-preset="rebuiltCells">B + cellules régénérées</button>
+    <button type="button" data-preset="anomalies">Anomalies géographiques</button>
+  </div>
+  <details><summary>Comparaison et couches manuelles</summary>
   <select id="phaseCompare" aria-label="Mode de comparaison des territoires">
-    <option value="after" selected>Après · masques corrigés</option>
+    <option value="original">Carte originale</option>
+    <option value="after">Après · masques corrigés</option>
     <option value="overlay">Superposer avant / après</option>
     <option value="before">Avant · graphe historique</option>
     <option value="difference">Différences · surfaces gagnées / perdues</option>
+    <option value="custom">Sélection manuelle</option>
   </select>
   <fieldset><legend>Couches affichables</legend><div class="phase-layers">
-    <label><input type="checkbox" data-phase-layer="published">Territoires publiés</label>
-    <label><input type="checkbox" data-phase-layer="sourceCells">Cellules publiées</label>
+    <label><input type="checkbox" data-phase-layer="published" checked>Territoires publiés</label>
+    <label><input type="checkbox" data-phase-layer="sourceCells" checked>Cellules publiées</label>
     <label><input type="checkbox" data-phase-layer="baseline">Masques avant</label>
-    <label><input type="checkbox" data-phase-layer="mask" checked>Masques corrigés</label>
+    <label><input type="checkbox" data-phase-layer="mask">Masques corrigés</label>
     <label><input type="checkbox" data-phase-layer="rebuilt">Reconstruction B</label>
     <label><input type="checkbox" data-phase-layer="cells">Cellules régénérées</label>
-    <label><input type="checkbox" data-phase-layer="cities" checked>Villes hors masque</label>
+    <label><input type="checkbox" data-phase-layer="cities">Villes hors masque</label>
     <label><input type="checkbox" data-phase-layer="allCities">Toutes les villes</label>
     <label><input type="checkbox" data-phase-layer="coast">Côtes</label>
     <label><input type="checkbox" data-phase-layer="borders">Frontières partagées</label>
@@ -61,6 +87,9 @@
     <label><input type="checkbox" data-phase-layer="cellTerritoryGained">Cellules : écarts territoriaux gagnés</label>
     <label><input type="checkbox" data-phase-layer="cellTerritoryLost">Cellules : écarts territoriaux perdus</label>
   </div></fieldset>
+  </details>
+  <details id="diagnosticDetails"><summary>Diagnostics avancés</summary>
+  <details><summary>Métadonnées techniques</summary><div class="phase-meta" id="phase13Metadata">Chargement différé.</div></details>
   <input id="phaseSearch" type="search" placeholder="Ville, code territorial ou ID GeoNames" aria-label="Rechercher une ville, un code ou un identifiant">
   <div class="phase-row"><select id="phaseCategory" aria-label="Catégorie d'anomalie"><option value="">Toutes catégories</option></select><select id="phaseSeverity" aria-label="Gravité"><option value="">Toutes gravités</option><option>critical</option><option>high</option><option>medium</option><option>low</option></select></div>
   <select id="phaseAnomaly" aria-label="Anomalie à inspecter"><option value="">Choisir une anomalie</option></select>
@@ -73,8 +102,26 @@
     <button type="button" data-phase-shortcut="all373">Les villes hors masque</button>
   </div>
   <div class="phase-legend">Légende : orange = avant · cyan = corrigé · violet = méthode B · rouge = surface perdue ou adjacency retirée · vert = surface gagnée ou adjacency ajoutée · jaune = adjacency tolérée (non exacte) · points = villes hors masque. Distances sphériques indicatives ; contrôle renforcé aux hautes latitudes et près de l’antiméridien.</div>
-  <div class="phase-result" id="phase13Result" aria-live="polite">Les couches restent masquées tant qu'elles ne sont pas activées.</div>
+  <div class="phase-result" id="phase13Result" aria-live="polite">Chargement différé des diagnostics.</div>
+  </details>
+  <details id="legacyDetails"><summary>Comparaisons historiques</summary>
+    <p id="legacyAvailability" class="warning">Données de comparaison historiques indisponibles dans cet artefact.</p>
+    <div class="toolbar">
+      <button id="world" type="button">Monde</button>
+      <select id="pair" aria-label="Frontière à examiner"></select>
+      <select id="anomaly" aria-label="Accès direct aux anomalies"><option value="">Anomalies de la campagne</option></select>
+      <button id="reconstruct" type="button">Cellules Adaptatif</button>
+      <button id="original" type="button">Originale</button><button id="ref40" type="button">40 · 0,040°</button>
+      <button id="ref85" type="button">85 · 0,085°</button><button id="protected" type="button">Angles protégés</button>
+      <button id="adaptive" type="button">Adaptatif</button>
+    </div>
+    <div id="details" class="phase-result"></div>
+  </details>
+  <details id="performanceDetails"><summary>Performances graphiques</summary>
+    <p id="performanceInfo" class="phase-meta">Mesures disponibles pendant les interactions.</p>
+  </details>
 </aside>
+<button id="mapOnlyExit" class="hidden" type="button">Quitter plein écran</button>
 <div class="controls" aria-label="Commandes de zoom">
   <button id="plus" type="button" aria-label="Zoom avant">+</button>
   <button id="minus" type="button" aria-label="Zoom arrière">−</button>
@@ -84,15 +131,16 @@
 <script>
   function fetchData(file){const key=String(file).replace(/^\.\//,'');const embedded=globalThis.WORLD_CONQUEST_PHASE13_EMBEDDED;if(embedded){if(Object.prototype.hasOwnProperty.call(embedded,key))return Promise.resolve({ok:true,json:async()=>embedded[key]});return Promise.resolve({ok:false,json:async()=>null})}return fetch(`./${key}`)}
 (()=>{
-  const canvas=document.getElementById('canvas'),ctx=canvas.getContext('2d',{alpha:false});
+  const canvas=document.getElementById('canvas'),displayCtx=canvas.getContext('2d',{alpha:false});
+  let ctx=displayCtx;
   const status=document.getElementById('status'),pairSelect=document.getElementById('pair');
   const anomalySelect=document.getElementById('anomaly'),details=document.getElementById('details');
   const fallback=document.getElementById('fallback'),methodIds=['original','ref40','ref85','protected','adaptive'];
   let graph,results,reconstructionSummary,pairIndex=0,method='original',scope='world',cellMode='source';
   let view={x:-180,y:-90,w:360,h:180},fitView={...view},dpr=1,cells=[],cellsByTerritory=new Map();
   let reconstructedCells=[],reconstructedByTerritory=new Map(),reconstructionMetadata=null;
-  let phase13Mode=false,phase13Loading=null,phase13Territories=null,phase13Topology=null,phase13Diagnostics=null,phase13Manifest=null,phase13InventoryBefore=null,phase13InventoryAfter=null,phase13ExperimentalGraph=null,phaseSelectedCity=null,phaseSelectedFeature=null,phaseVisibleAnomalies=[];
-  const phaseLayerState={published:false,sourceCells:false,baseline:false,mask:true,rebuilt:false,cells:false,cities:true,allCities:false,coast:false,borders:false,adjacency:false,overlap:false,holes:false,components:false,invalid:false,gained:false,lost:false,cellCoverageGained:false,cellCoverageLost:false,cellTerritoryGained:false,cellTerritoryLost:false};
+  let phase13Mode=true,legacyView=false,phase13Loading=null,phase13Territories=null,phase13Topology=null,phase13Diagnostics=null,phase13Manifest=null,phase13InventoryBefore=null,phase13InventoryAfter=null,phase13ExperimentalGraph=null,phaseSelectedCity=null,phaseSelectedFeature=null,phaseVisibleAnomalies=[];
+  const phaseLayerState={published:true,sourceCells:true,baseline:false,mask:false,rebuilt:false,cells:false,cities:false,allCities:false,coast:false,borders:false,adjacency:false,overlap:false,holes:false,components:false,invalid:false,gained:false,lost:false,cellCoverageGained:false,cellCoverageLost:false,cellTerritoryGained:false,cellTerritoryLost:false};
   const colors=new Map();
   function color(code){if(!colors.has(code)){let h=0;for(const c of code)h=(h*31+c.charCodeAt(0))%360;colors.set(code,`hsl(${h} 44% 64%)`)}return colors.get(code)}
   function geometryPaths(g){const list=[];if(!g)return list;const polys=g.type==='Polygon'?[g.coordinates]:g.type==='MultiPolygon'?g.coordinates:[];for(const poly of polys)for(const ring of poly||[])if(ring.length>1)list.push(ring);return list}
@@ -103,11 +151,11 @@
   function resize(){const r=canvas.getBoundingClientRect();dpr=Math.min(2,window.devicePixelRatio||1);canvas.width=Math.max(1,Math.round(r.width*dpr));canvas.height=Math.max(1,Math.round(r.height*dpr));draw()}
   function screen(x,y){const w=canvas.clientWidth,h=canvas.clientHeight,scale=Math.min(w/view.w,h/view.h),ox=(w-view.w*scale)/2,oy=(h-view.h*scale)/2;return[ox+(x-view.x)*scale,oy+(view.y+view.h-y)*scale]}
   function drawRing(ring){let p=screen(ring[0][0],ring[0][1]);ctx.moveTo(p[0]*dpr,p[1]*dpr);let last=p;for(let i=1;i<ring.length;i++){p=screen(ring[i][0],ring[i][1]);if(Math.hypot(p[0]-last[0],p[1]-last[1])>=.35||i===ring.length-1){ctx.lineTo(p[0]*dpr,p[1]*dpr);last=p}}ctx.closePath()}
-  function num(x,d=1){return Number.isFinite(x)?x.toLocaleString('fr-FR',{maximumFractionDigits:d}):'—'}
+  function num(x,d=1){if(!Number.isFinite(x))return '—';if(x!==0&&Math.abs(x)<0.5*10**(-d))return x.toExponential(2).replace('.',',');return x.toLocaleString('fr-FR',{maximumFractionDigits:d})}
   function displayedCells(){return cellMode==='reconstructed'?reconstructedCells:cells}
   function displayedByTerritory(){return cellMode==='reconstructed'?reconstructedByTerritory:cellsByTerritory}
   function loadCellsByTerritory(items){const grouped=new Map();for(const cell of items){const code=cell.territoryCode||'';if(!grouped.has(code))grouped.set(code,[]);grouped.get(code).push(cell)}return grouped}
-  function draw(){if(!graph)return;ctx.setTransform(1,0,0,1,0,0);ctx.fillStyle='#dbe4ea';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.lineJoin='round';ctx.lineCap='round';if(phase13Mode){drawPhase13();return}if(!results)return
+  function renderLegacy(){if(!graph)return;ctx.setTransform(1,0,0,1,0,0);ctx.fillStyle='#18374c';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.lineJoin='round';ctx.lineCap='round';if(!results)return
     const source=displayedCells(),byTerritory=displayedByTerritory();
     const pairCells=scope==='world'?source:(results.pairs[pairIndex]?.territories||[]).flatMap(code=>byTerritory.get(code)||[]);
     for(const cell of pairCells){ctx.beginPath();for(const ring of geometryPaths(cell.geometry))drawRing(ring);ctx.fillStyle=color(cell.ownerCode||cell.territoryCode||'');ctx.globalAlpha=.86;ctx.fill('evenodd');ctx.globalAlpha=1;ctx.strokeStyle='#ffffffb0';ctx.lineWidth=Math.max(.5,dpr*.5);ctx.stroke()}
@@ -151,7 +199,7 @@
     if(lines.length){ctx.beginPath();for(const line of lines){if(!line?.length)continue;let p=screen(line[0][0],line[0][1]);ctx.moveTo(p[0]*dpr,p[1]*dpr);for(let i=1;i<line.length;i++){p=screen(line[i][0],line[i][1]);ctx.lineTo(p[0]*dpr,p[1]*dpr)}}ctx.strokeStyle=selected?'#111827':style[1];ctx.lineWidth=(selected?3:layer.includes('adjacency')?2.1:1.1)*dpr;if(layer.includes('removed'))ctx.setLineDash([5*dpr,4*dpr]);ctx.stroke();ctx.setLineDash([])}
     for(const point of points||[]){if(!point)continue;const p=screen(point[0],point[1]);ctx.beginPath();ctx.arc(p[0]*dpr,p[1]*dpr,(selected?5:3.2)*dpr,0,Math.PI*2);ctx.fillStyle=style[0];ctx.fill();ctx.strokeStyle='#0f172a';ctx.lineWidth=1*dpr;ctx.stroke()}
   }
-  function phaseCategoryForLayer(layer){if(layer==='city-outside-mask'||layer==='city-outside-mask-before')return'cities';if(layer==='territory-overlap'||layer==='cell-overlap')return'overlap';if(layer==='off-mask-cell-component')return'components';if(layer==='invalid-source-cell'||layer==='invalid-experimental-cell')return'invalid';if(layer==='world-union-hole')return'holes';if(layer==='world-cell-coverage-gained')return'cellCoverageGained';if(layer==='world-cell-coverage-lost')return'cellCoverageLost';if(layer==='cell-coverage-gained')return'cellTerritoryGained';if(layer==='cell-coverage-lost')return'cellTerritoryLost';return''}
+  function phaseCategoryForLayer(layer){if(layer==='city-outside-mask'||layer==='city-outside-mask-before')return'cities';if(layer==='territory-overlap'||layer==='cell-overlap')return'overlap';if(layer==='territory-overlap'||layer==='cell-overlap')return'overlap';if(layer==='off-mask-cell-component')return'components';if(layer==='invalid-source-cell'||layer==='invalid-experimental-cell')return'invalid';if(layer==='world-union-hole')return'holes';if(layer==='world-cell-coverage-gained')return'cellCoverageGained';if(layer==='world-cell-coverage-lost')return'cellCoverageLost';if(layer==='cell-coverage-gained')return'cellTerritoryGained';if(layer==='cell-coverage-lost')return'cellTerritoryLost';return''}
   async function loadPhase13Data(){if(phase13Territories&&phase13Topology&&phase13Diagnostics&&phase13Manifest)return;if(phase13Loading)return phase13Loading;phase13Loading=(async()=>{
       const read=async file=>{const response=await fetchData(file);if(!response.ok)throw Error(`Donnée absente : ${file}`);return response.json()};
       const [territories,topology,diagnostics,cellCoverageGeometry,worldCoverageGeometry,manifest,before,after]=await Promise.all([
@@ -181,42 +229,312 @@
       document.getElementById('phase13Metadata').textContent=`SHA ${manifest.branchSha||'—'} · graphe ${String(manifest.sourceGraphSha256||'').slice(0,16)}… · ${manifest.variant||'variante inconnue'} · ${manifest.generatedAtUtc||''} · ${cell.actualCells||'—'} cellules · ${network.topologicallyEqualTerritoryCount||0}/243 territoires égaux · sources ${sourceRefs||'—'}`;
       const cellCoverage=manifest.territoryCellCoverage||{};
       document.getElementById('phase13Result').textContent=`Villes hors masque : ${manifest.cityMaskInventory?.beforeTotal??'—'} avant → ${manifest.cityMaskInventory?.total??'—'} après · chevauchements de masques : ${coverage.positiveAreaOverlapPairCount??'—'} (${num(coverage.pairwiseOverlapAreaKm2,2)} km² cumulés par paires) · écarts cellules/territoires : +${num(cellCoverage.gainedAreaKm2,3)}/−${num(cellCoverage.lostAreaKm2,3)} km² · trous union masques/cellules : ${worldHoles.correctedMaskCount??'—'}/${worldHoles.regeneratedCellCount??'—'} · sources hachées : ${(manifest.sourceHashes||[]).length}.`;
-      return true;
+      updatePhaseDetails();return true;
     })().catch(error=>{document.getElementById('phase13Result').textContent=`Impossible de charger l'audit C# : ${error.message}`;throw error}).finally(()=>{phase13Loading=null});return phase13Loading}
   function selectedPhaseAnomalies(){if(!phase13Diagnostics)return[];const category=document.getElementById('phaseCategory').value,severity=document.getElementById('phaseSeverity').value;return(phase13Diagnostics.features||[]).filter(feature=>{const p=feature.properties||{};return(!category||p.category===category)&&(!severity||p.severity===severity)})}
   function populatePhaseDiagnostics(){const features=phase13Diagnostics?.features||[],categories=[...new Set(features.map(feature=>feature.properties?.category).filter(Boolean))].sort();const category=document.getElementById('phaseCategory');category.replaceChildren(new Option('Toutes catégories',''));for(const value of categories)category.appendChild(new Option(value,value));
     phaseVisibleAnomalies=selectedPhaseAnomalies();const anomaly=document.getElementById('phaseAnomaly');anomaly.replaceChildren(new Option(`Anomalies (${phaseVisibleAnomalies.length})`,''));phaseVisibleAnomalies.forEach((feature,index)=>{const p=feature.properties||{},label=`${p.severity||'—'} · ${p.category||p.layer||'anomalie'} · ${p.name||p.pair||p.territoryA||p.id||index}${Number.isFinite(p.areaKm2)?` · ${num(p.areaKm2,2)} km²`:''}${Number.isFinite(p.distanceMeters)?` · ${num(p.distanceMeters,0)} m`:''}`;anomaly.appendChild(new Option(label,String(index)))});
     const meta=phase13Topology?.metadata||{},adj=document.getElementById('phaseAdjacency'),reviews=meta.historicalAdjacencyReview||[],removed=reviews.filter(item=>!item.correctedMaskExact&&!item.correctedMaskToleranceOnly),added=meta.addedVsPublishedGraph||[];adj.replaceChildren(new Option(`Adjacences retirées (${removed.length}) / ajoutées (${added.length})`,''));for(const item of removed)adj.appendChild(new Option(`− ${item.pair} · ${item.status} · ${num(item.baselineNearestBoundaryGapMeters,0)} m`,item.pair));for(const pair of added)adj.appendChild(new Option(`+ ${pair}`,`+${pair}`))}
-  async function drawPhase13(){if(!phase13Territories||!phase13Topology||!phase13Diagnostics)return;ctx.setTransform(1,0,0,1,0,0);ctx.fillStyle='#dbe4ea';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.lineJoin='round';ctx.lineCap='round';
-    const territoryLayerMap={'published-source-territory':'published','baseline-mask':'baseline','experimental-mask':'mask','method-b-reconstructed-territory':'rebuilt','surface-gained':'gained','surface-lost':'lost'};
-    for(const feature of phase13Territories.features||[]){const layer=feature.properties?.layer,control=territoryLayerMap[layer];if(control&&phaseLayerState[control])drawPhaseGeometry(feature.geometry,layer)}
-    if(phaseLayerState.sourceCells){for(const cell of graph.cells||[])drawPhaseGeometry(cell.geometry,'published-cell')}
-    if(phaseLayerState.cells){if(!phase13ExperimentalGraph){try{const response=await fetchData('global-frontier-experimental-voronoi-graph.json');if(!response.ok)throw Error('Cellules C# indisponibles');phase13ExperimentalGraph=await response.json();canvas.dataset.phaseCellCount=String(phase13ExperimentalGraph.cells?.length||0)}catch(error){phaseLayerState.cells=false;document.querySelector('[data-phase-layer="cells"]').checked=false;document.getElementById('phase13Result').textContent=error.message}}
-      for(const cell of phase13ExperimentalGraph?.cells||[])drawPhaseGeometry(cell.geometry,'experimental-cell')}
-    if(phaseLayerState.allCities){for(const city of graph.cells||[]){const p=screen(city.lon,city.lat);ctx.beginPath();ctx.arc(p[0]*dpr,p[1]*dpr,1.15*dpr,0,Math.PI*2);ctx.fillStyle='#33415588';ctx.fill()}}
-    for(const feature of phase13Topology.features||[]){const layer=feature.properties?.layer;let control='';if(layer==='coastline')control='coast';else if(layer==='shared-border'||layer==='reconstructed-shared-border'||layer.includes('tolerance'))control='borders';else if(layer==='removed-published-adjacency'||layer==='added-experimental-adjacency')control='adjacency';else if(layer==='interior-ring')control='holes';if(control&&phaseLayerState[control])drawPhaseGeometry(feature.geometry,layer,phaseSelectedFeature===feature)}
-    const anomalies=selectedPhaseAnomalies();for(const feature of anomalies){const layer=feature.properties?.layer||'';const inferred=phaseCategoryForLayer(layer);const enabled=inferred?phaseLayerState[inferred]:phaseLayerState.overlap;if((layer==='city-outside-mask'||layer==='city-outside-mask-before')?!phaseLayerState.cities:!enabled)continue;drawPhaseGeometry(feature.geometry,layer,phaseSelectedFeature===feature)}
-    if(phaseSelectedCity){const before=phase13InventoryBefore?.get(phaseSelectedCity),after=phase13InventoryAfter?.get(phaseSelectedCity);for(const item of [before,after])if(item?.nearestPointOnExpectedMask){drawPhaseGeometry({type:'LineString',coordinates:[[item.longitude,item.latitude],item.nearestPointOnExpectedMask]},item===before?'baseline-mask':'experimental-mask',true)}const city=(graph.cells||[]).find(item=>Number(item.id)===Number(phaseSelectedCity));if(city)drawPhaseGeometry({type:'Point',coordinates:[city.lon,city.lat]},'city-outside-mask',true)}
-    if(phaseSelectedFeature)drawPhaseGeometry(phaseSelectedFeature.geometry,phaseSelectedFeature.properties?.layer||'removed-published-adjacency',true);
-    updatePhaseDetails();
+  // Indexed, screen-space rendering. Canonical GeoJSON is read only.
+  const indexCache=new Map(),pathLru=new Map(),pathQueue=[],highlightCache=new WeakMap();
+  let nextRecord=0,framePending=false,queueRunning=false,queuedLevel=null,cacheVertices=0,experimentalLoading=null,indexBuildMs=0,lastFrame=0,fpsAverage=60,lastInfo=0;
+  let raster=null,rasterView=null,rasterValid=false,gestureActive=false,lastFullRender=0,settleTimer=null;
+  const gridSize=10,maxCacheVertices=1400000,maxCachePaths=30000;
+  function geometryParts(g,out=[]){
+    if(!g)return out;
+    if(g.type==='Polygon')for(const ring of g.coordinates||[])out.push({kind:'ring',coords:ring});
+    else if(g.type==='MultiPolygon')for(const poly of g.coordinates||[])for(const ring of poly)out.push({kind:'ring',coords:ring});
+    else if(g.type==='LineString')out.push({kind:'line',coords:g.coordinates||[]});
+    else if(g.type==='MultiLineString')for(const line of g.coordinates||[])out.push({kind:'line',coords:line});
+    else if(g.type==='Point')out.push({kind:'point',coords:[g.coordinates]});
+    else if(g.type==='MultiPoint')out.push({kind:'point',coords:g.coordinates||[]});
+    else if(g.type==='GeometryCollection')for(const item of g.geometries||[])geometryParts(item,out);
+    return out;
   }
+  function recordFor(feature,layer){
+    const parts=geometryParts(feature.geometry),b=[Infinity,Infinity,-Infinity,-Infinity];
+    for(const part of parts)for(const p of part.coords){if(!p)continue;b[0]=Math.min(b[0],p[0]);b[1]=Math.min(b[1],p[1]);b[2]=Math.max(b[2],p[0]);b[3]=Math.max(b[3],p[1])}
+    if(!Number.isFinite(b[0]))return null;
+    return {id:++nextRecord,feature,layer,parts,b,paths:new Map(),pending:new Set()};
+  }
+  function layerFeatures(key){
+    if(key==='sourceCells')return (graph?.cells||[]).map(c=>({geometry:c.geometry,properties:{code:c.ownerCode||c.territoryCode}}));
+    if(key==='allCities')return (graph?.cells||[]).map(c=>({geometry:{type:'Point',coordinates:[c.lon,c.lat]},properties:{layer:'city-outside-mask'}}));
+    if(key==='cells')return (phase13ExperimentalGraph?.cells||[]).map(c=>({geometry:c.geometry,properties:{code:c.ownerCode||c.territoryCode}}));
+    const territory={published:'published-source-territory',baseline:'baseline-mask',mask:'experimental-mask',rebuilt:'method-b-reconstructed-territory',gained:'surface-gained',lost:'surface-lost'};
+    if(territory[key])return (phase13Territories?.features||[]).filter(f=>f.properties?.layer===territory[key]);
+    const topology={coast:['coastline'],borders:['shared-border','reconstructed-shared-border','tolerance-only-adjacency','reconstructed-tolerance-only-adjacency'],adjacency:['removed-published-adjacency','added-experimental-adjacency'],holes:['interior-ring']};
+    if(topology[key])return (phase13Topology?.features||[]).filter(f=>topology[key].includes(f.properties?.layer));
+    return (phase13Diagnostics?.features||[]).filter(f=>phaseCategoryForLayer(f.properties?.layer||'')===key);
+  }
+  function getIndex(key){
+    if(indexCache.has(key))return indexCache.get(key).ready?indexCache.get(key):null;
+    if(key==='cells'&&!phase13ExperimentalGraph){
+      if(!experimentalLoading)experimentalLoading=fetchData('global-frontier-experimental-voronoi-graph.json')
+        .then(r=>{if(!r.ok)throw Error('Cellules C# indisponibles');return r.json()})
+        .then(data=>{phase13ExperimentalGraph=data;canvas.dataset.phaseCellCount=String(data.cells?.length||0);draw()})
+        .catch(error=>{phaseLayerState.cells=false;syncLayers();updateMode();document.getElementById('phase13Result').textContent=error.message;draw()})
+        .finally(()=>{experimentalLoading=null});
+      return null;
+    }
+    if(key==='sourceCells'&&!graph)return null;
+    if(key!=='sourceCells'&&key!=='allCities'&&!phase13Territories)return null;
+    const index={ready:false,grid:new Map(),bounds:[Infinity,Infinity,-Infinity,-Infinity]};
+    indexCache.set(key,index);
+    (async()=>{
+      const start=performance.now();let slice=start;
+      for(const feature of layerFeatures(key)){
+        const record=recordFor(feature,key);
+        if(record){
+          const b=record.b,ib=index.bounds;
+          ib[0]=Math.min(ib[0],b[0]);ib[1]=Math.min(ib[1],b[1]);ib[2]=Math.max(ib[2],b[2]);ib[3]=Math.max(ib[3],b[3]);
+          for(let x=Math.floor(b[0]/gridSize);x<=Math.floor(b[2]/gridSize);x++)
+            for(let y=Math.floor(b[1]/gridSize);y<=Math.floor(b[3]/gridSize);y++){
+              const cell=x+','+y;if(!index.grid.has(cell))index.grid.set(cell,[]);index.grid.get(cell).push(record);
+            }
+        }
+        if(performance.now()-slice>9){await new Promise(r=>setTimeout(r,0));slice=performance.now()}
+      }
+      indexBuildMs+=performance.now()-start;index.ready=true;draw();
+    })().catch(error=>{indexCache.delete(key);console.error(error)});
+    return null;
+  }
+  function visibleRecords(index,b){
+    const ib=index.bounds,found=new Set();
+    const x0=Math.floor(Math.max(b[0],ib[0])/gridSize),x1=Math.floor(Math.min(b[2],ib[2])/gridSize);
+    const y0=Math.floor(Math.max(b[1],ib[1])/gridSize),y1=Math.floor(Math.min(b[3],ib[3])/gridSize);
+    if(!Number.isFinite(x0)||!Number.isFinite(y0))return found;
+    for(let x=x0;x<=x1;x++)for(let y=y0;y<=y1;y++)for(const r of index.grid.get(x+','+y)||[]){
+      const q=r.b;if(q[2]>=b[0]&&q[0]<=b[2]&&q[3]>=b[1]&&q[1]<=b[3])found.add(r);
+    }
+    return found;
+  }
+  function buildPath(record,level){
+    const tolerance=.55/2**level,limit=tolerance*tolerance,path=new Path2D();let vertices=0;
+    for(const part of record.parts){
+      if(part.kind==='point')continue;
+      const a=part.coords;if(!a.length)continue;
+      let kept=[a[0]],last=a[0];
+      for(let i=1;i<a.length;i++){const p=a[i],dx=p[0]-last[0],dy=p[1]-last[1];if(dx*dx+dy*dy>=limit){kept.push(p);last=p}}
+      const minimum=part.kind==='ring'?3:2;
+      if(kept.length<minimum&&a.length>=minimum)kept=a.slice(0,minimum);
+      if(kept.length<minimum)continue;
+      path.moveTo(kept[0][0],kept[0][1]);for(let i=1;i<kept.length;i++)path.lineTo(kept[i][0],kept[i][1]);
+      if(part.kind==='ring')path.closePath();vertices+=kept.length;
+    }
+    return {path,vertices};
+  }
+  function cachePath(record,level){
+    const value=buildPath(record,level),key=record.id+':'+level;
+    record.paths.set(level,value);pathLru.set(key,{record,level,vertices:value.vertices});cacheVertices+=value.vertices;
+    while(pathLru.size>maxCachePaths||cacheVertices>maxCacheVertices){
+      const [old,entry]=pathLru.entries().next().value;pathLru.delete(old);entry.record.paths.delete(entry.level);cacheVertices-=entry.vertices;
+    }
+    return value;
+  }
+  function runPathQueue(){
+    if(queueRunning)return;queueRunning=true;
+    const tick=()=>{
+      const start=performance.now();
+      while(pathQueue.length&&performance.now()-start<7){
+        const {record,level}=pathQueue.shift();record.pending.delete(level);
+        if(level===queuedLevel&&!record.paths.has(level))cachePath(record,level);
+      }
+      draw();
+      if(pathQueue.length)setTimeout(tick,0);else queueRunning=false;
+    };
+    setTimeout(tick,0);
+  }
+  function pathFor(record,level){
+    const key=record.id+':'+level;
+    if(record.paths.has(level)){
+      const entry=pathLru.get(key);if(entry){pathLru.delete(key);pathLru.set(key,entry)}
+      return record.paths.get(level);
+    }
+    if(!record.pending.has(level)){record.pending.add(level);pathQueue.push({record,level});runPathQueue()}
+    let best=null,delta=Infinity;
+    for(const [old,value] of record.paths)if(Math.abs(old-level)<delta){best=value;delta=Math.abs(old-level)}
+    return best;
+  }
+  function paintRecord(record,level,scale,stats,batch=null){
+    const b=record.b,layer=record.layer,feature=record.feature;
+    const cell=layer==='sourceCells'||layer==='cells';
+    const extent=Math.max(b[2]-b[0],b[3]-b[1])*scale;
+    if(cell&&extent<(layer==='sourceCells'&&!phase13Territories?0.45:1.4))return;
+    const pointParts=record.parts.filter(p=>p.kind==='point');
+    let style;
+    if(layer==='published')style=[color(feature.properties?.territoryCode||''),'#405e43',.92];
+    else if(layer==='sourceCells')style=[color(feature.properties?.code||''),'#43554a',.20];
+    else if(layer==='cells')style=['#9c7dd4','#6740a2',.14];
+    else style=phaseStyles[feature.properties?.layer]||['#64748b','#334155',.7];
+    const value=record.parts.some(p=>p.kind!=='point')?pathFor(record,level):null;
+    if(value&&value.vertices){
+      const polygon=record.parts.some(p=>p.kind==='ring');
+      if(batch){
+        if(batch.fill&&polygon){ctx.fillStyle=style[0];ctx.globalAlpha=style[2];ctx.fill(value.path,'evenodd');ctx.globalAlpha=1}
+        batch.path.addPath(value.path);batch.stroke=style[1];
+        if(batch.fills){const key=style[0];if(!batch.fills.has(key))batch.fills.set(key,new Path2D());batch.fills.get(key).addPath(value.path)}
+        stats.vertices+=value.vertices;stats.geometries++;return
+      }
+      if(polygon){ctx.fillStyle=style[0];ctx.globalAlpha=style[2];ctx.fill(value.path,'evenodd');ctx.globalAlpha=1}
+      ctx.strokeStyle=layer==='selected'?'#ffffff':style[1];ctx.lineWidth=(layer==='selected'?2.8:layer==='sourceCells'||layer==='cells'?.65:layer==='borders'||layer==='adjacency'?1.8:1.05)/scale;
+      if(String(feature.properties?.layer||'').includes('removed'))ctx.setLineDash([5/scale,4/scale]);
+      ctx.stroke(value.path);ctx.setLineDash([]);stats.vertices+=value.vertices;stats.geometries++;
+    }
+    for(const part of pointParts)for(const p of part.coords){
+      ctx.beginPath();ctx.arc(p[0],p[1],3.2/scale,0,Math.PI*2);ctx.fillStyle=style[0];ctx.fill();
+      ctx.strokeStyle='#132738';ctx.lineWidth=1/scale;ctx.stroke();stats.vertices++;stats.geometries++;
+    }
+  }
+  function renderMap(){
+    const start=performance.now();
+    if(lastFrame){const dt=start-lastFrame;if(dt>0&&dt<250)fpsAverage=fpsAverage*.85+Math.min(120,1000/dt)*.15}lastFrame=start;
+    const stats={geometries:0,vertices:0,bitmap:false};
+    window.__wcRenderStats=stats;
+    if(legacyView){renderLegacy();return}
+    const w=canvas.clientWidth,h=canvas.clientHeight;if(!w||!h)return;
+    const scale=Math.min(w/view.w,h/view.h),ox=(w-view.w*scale)/2,oy=(h-view.h*scale)/2;
+    const padX=Math.round(canvas.width*.40),padY=Math.round(canvas.height*.40);
+    if(gestureActive&&rasterValid&&raster&&raster.width===canvas.width+2*padX&&raster.height===canvas.height+2*padY&&start-lastFullRender<650){
+      const old=rasterView,oldScale=Math.min(w/old.w,h/old.h),ratio=scale/oldScale;
+      const oldX=(w-old.w*oldScale)/2,oldY=(h-old.h*oldScale)/2;
+      const dx=ox+(old.x-view.x)*scale-oldX*ratio,dy=oy+(view.y+view.h-old.y-old.h)*scale-oldY*ratio;
+      const left=dx-padX/dpr*ratio,top=dy-padY/dpr*ratio,rw=raster.width/dpr*ratio,rh=raster.height/dpr*ratio;
+      if(ratio>=.56&&ratio<=2&&left<=0&&top<=0&&left+rw>=w&&top+rh>=h){
+        ctx.setTransform(1,0,0,1,0,0);ctx.drawImage(raster,left*dpr,top*dpr,rw*dpr,rh*dpr);
+        stats.bitmap=true;canvas.dataset.view=JSON.stringify(view);return;
+      }
+    }
+    if(!raster)raster=document.createElement('canvas');
+    if(raster.width!==canvas.width+2*padX||raster.height!==canvas.height+2*padY){
+      raster.width=canvas.width+2*padX;raster.height=canvas.height+2*padY;
+    }
+    ctx=raster.getContext('2d',{alpha:false});
+    const bounds=[view.x-(ox+padX/dpr)/scale,view.y+view.h-(h-oy+padY/dpr)/scale,
+      view.x+(w-ox+padX/dpr)/scale,view.y+view.h+(oy+padY/dpr)/scale];
+    const level=Math.floor(Math.log2(scale));queuedLevel=level;
+    ctx.setTransform(1,0,0,1,0,0);ctx.fillStyle='#18374c';ctx.fillRect(0,0,raster.width,raster.height);
+    ctx.setTransform(dpr*scale,0,0,-dpr*scale,dpr*(ox-view.x*scale)+padX,dpr*(oy+(view.y+view.h)*scale)+padY);
+    ctx.lineJoin='round';ctx.lineCap='round';
+    const order=['published','baseline','mask','rebuilt','gained','lost','sourceCells','cells','coast','borders','adjacency','holes','overlap','components','invalid','cities','allCities','cellCoverageGained','cellCoverageLost','cellTerritoryGained','cellTerritoryLost'];
+    const category=document.getElementById('phaseCategory').value,severity=document.getElementById('phaseSeverity').value;
+    for(const key of order){
+      if(!phaseLayerState[key])continue;
+      const index=getIndex(key);if(!index)continue;
+      const batch=['sourceCells','cells','published','baseline','mask','rebuilt','gained','lost'].includes(key)?{path:new Path2D(),fill:!['sourceCells','cells'].includes(key),fills:key==='sourceCells'&&!phase13Territories?new Map():null}:null;
+      for(const record of visibleRecords(index,bounds)){
+        const p=record.feature.properties||{};
+        if(['overlap','components','invalid','cities','cellCoverageGained','cellCoverageLost','cellTerritoryGained','cellTerritoryLost'].includes(key)&&
+          ((category&&p.category!==category)||(severity&&p.severity!==severity)))continue;
+        paintRecord(record,level,scale,stats,batch);
+      }
+      if(batch){if(batch.fills){ctx.globalAlpha=.85;for(const [fill,path] of batch.fills){ctx.fillStyle=fill;ctx.fill(path,'evenodd')}ctx.globalAlpha=1}ctx.strokeStyle=batch.stroke|| (key==='cells'?'#6740a2':'#43554a');ctx.lineWidth=(key==='cells'?.8:key==='sourceCells'?.65:1.05)/scale;ctx.stroke(batch.path)}
+    }
+    if(phaseSelectedFeature){
+      let r=highlightCache.get(phaseSelectedFeature);
+      if(!r){r=recordFor(phaseSelectedFeature,'selected');if(r)highlightCache.set(phaseSelectedFeature,r)}
+      if(r)paintRecord(r,level,scale,stats);
+    }
+    if(phaseSelectedCity){
+      const city=(graph?.cells||[]).find(c=>Number(c.id)===Number(phaseSelectedCity));
+      if(city)paintRecord({b:[city.lon,city.lat,city.lon,city.lat],layer:'selected',feature:{properties:{layer:'city-outside-mask'}},parts:[{kind:'point',coords:[[city.lon,city.lat]]}],paths:new Map(),pending:new Set(),id:-1},level,scale,stats);
+    }
+    ctx=displayCtx;ctx.setTransform(1,0,0,1,0,0);ctx.drawImage(raster,-padX,-padY);
+    rasterView={...view};rasterValid=true;lastFullRender=performance.now();
+    window.__wcRenderIdle=!queueRunning&&!pathQueue.length&&!experimentalLoading&&[...indexCache.values()].every(i=>i.ready);
+    canvas.dataset.view=JSON.stringify(view);
+    if(document.getElementById('performanceDetails').open&&start-lastInfo>500){
+      lastInfo=start;document.getElementById('performanceInfo').textContent=
+        `Images actives ≈ ${num(fpsAverage,0)} i/s · rendu ${num(performance.now()-start,1)} ms · ${num(stats.geometries,0)} géométries · ${num(stats.vertices,0)} sommets graphiques · index ${num(indexBuildMs,0)} ms · cache ${num(cacheVertices,0)} sommets · mémoire ${performance.memory?.usedJSHeapSize?num(performance.memory.usedJSHeapSize/1048576,1)+' Mio':'indisponible'}.`;
+    }
+  }
+  function scheduleMap(){
+    window.__wcRenderIdle=false;
+    if(framePending)return;framePending=true;
+    requestAnimationFrame(()=>{framePending=false;renderMap()});
+  }
+  function draw(){rasterValid=false;scheduleMap()}
+  function drawView(){
+    gestureActive=true;clearTimeout(settleTimer);scheduleMap();
+    settleTimer=setTimeout(()=>{gestureActive=false;rasterValid=false;scheduleMap()},180);
+  }
+
   function updatePhaseDetails(){if(!phase13Manifest)return;if(phaseSelectedCity){const id=Number(phaseSelectedCity),city=(graph.cells||[]).find(item=>Number(item.id)===id),before=phase13InventoryBefore?.get(id),after=phase13InventoryAfter?.get(id),assignment=(phase13Manifest.abuMusaCorrection||[]).find(item=>Number(item.city?.id)===id);const esc=value=>String(value??'—').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));const assignmentText=assignment?`<br><span class="warning">Affectation expérimentale : territoryCode ${esc(assignment.territoryCodeBefore)} → ${esc(assignment.territoryCodeAfter)} · ownerCode ${esc(assignment.ownerCodeBefore)} → ${esc(assignment.ownerCodeAfter)} · validation humaine requise.</span>`:'';document.getElementById('phase13Result').innerHTML=`<strong>${esc(city?.name)} · GeoNames ${id}</strong><br><span class="measure">territoire ${esc(city?.territoryCode)} · propriétaire ${esc(city?.ownerCode)} · population ${num(city?.population,0)}</span><br><span class="phase-legend">Avant : ${before?`${num(before.distanceMeters,1)} m (${before.distanceTier})`:'dans le masque'} · après : ${after?`${num(after.distanceMeters,1)} m (${after.distanceTier})`:'dans le masque'} · fiabilité : ${esc((after||before)?.distanceReliability||'—')}</span><br><span class="phase-legend">${esc(after?.probableCause||before?.probableCause||'Aucune anomalie d’inventaire')}. ${esc(after?.proposedCorrection||before?.proposedCorrection||'')}</span>${assignmentText}`;return}
     const p=phaseSelectedFeature?.properties;if(p){document.getElementById('phase13Result').textContent=`${p.category||p.layer||'Anomalie'} · ${p.name||p.pair||p.territoryCode||p.id||''} · gravité ${p.severity||'—'} · surface ${Number.isFinite(p.areaKm2)?`${num(p.areaKm2,3)} km²`:'—'} · distance ${Number.isFinite(p.distanceMeters)?`${num(p.distanceMeters,1)} m`:'—'} · ${p.status||''}`;return}
     const m=phase13Manifest.experimentalCellGraph||{},t=phase13Manifest.territoryReconstruction||{},q=phase13Manifest.cityMaskInventory||{},g=phase13Manifest.territoryMaskCoverage||{},h=m.worldUnionHoles||{},v=phase13Manifest.territoryCellCoverage||{};document.getElementById('phase13Result').textContent=`${m.actualCells||0} cellules · ${t.reconstructedTerritories||0}/243 territoires · ${m.invalidCellCountAfterSerialization||0} cellule invalide · hors masque ${q.beforeTotal??'—'} → ${q.total??'—'} · chevauchements ${g.positiveAreaOverlapPairCount??'—'} (${num(g.pairwiseOverlapAreaKm2,2)} km²) · cellules vs territoire +${num(v.gainedAreaKm2,3)}/−${num(v.lostAreaKm2,3)} km² · couverture mondiale +${num(v.globalGainedAreaKm2,3)}/−${num(v.globalLostAreaKm2,3)} km² · anneaux union ${h.correctedMaskCount??'—'} → ${h.regeneratedCellCount??'—'} · voir manifeste C# pour adjacences, côtes et empreintes.`}
-  async function openPhase13(){phase13Mode=true;scope='world';cellMode='source';document.getElementById('phase13Panel').classList.remove('hidden');document.getElementById('phase13Toggle').classList.add('active');document.getElementById('phase13Toggle').setAttribute('aria-pressed','true');await loadPhase13Data();draw()}
-  function closePhase13(){phase13Mode=false;phaseSelectedCity=null;phaseSelectedFeature=null;document.getElementById('phase13Panel').classList.add('hidden');document.getElementById('phase13Toggle').classList.remove('active');document.getElementById('phase13Toggle').setAttribute('aria-pressed','false');view={...fitView};draw()}
-  function focusPhaseCity(id){phaseSelectedCity=Number(id);phaseSelectedFeature=null;const city=(graph.cells||[]).find(item=>Number(item.id)===Number(id));if(city)focusBounds({x:city.lon-.4,y:city.lat-.28,w:.8,h:.56});draw()}
-  function focusPhaseFeature(feature){phaseSelectedFeature=feature||null;phaseSelectedCity=null;focusBounds(geometryBounds(feature?.geometry));draw()}
+  async function openPhase13(){
+    document.body.classList.add('panel-open');
+    document.getElementById('phase13Panel').classList.remove('hidden');
+    const toggle=document.getElementById('phase13Toggle');toggle.classList.add('active');toggle.setAttribute('aria-pressed','true');
+    await loadPhase13Data();draw();
+  }
+  function closePhase13(){
+    document.body.classList.remove('panel-open');
+    document.getElementById('phase13Panel').classList.add('hidden');
+    const toggle=document.getElementById('phase13Toggle');toggle.classList.remove('active');toggle.setAttribute('aria-pressed','false');
+  }
+  const presetLayers={
+    original:['published','sourceCells'],before:['baseline'],after:['mask'],
+    rebuilt:['rebuilt'],rebuiltCells:['rebuilt','cells'],
+    anomalies:['cities','overlap','holes','components','invalid','adjacency']
+  };
+  function syncLayers(){
+    for(const input of document.querySelectorAll('[data-phase-layer]'))input.checked=!!phaseLayerState[input.dataset.phaseLayer];
+  }
+  function matchingPreset(){
+    const active=Object.keys(phaseLayerState).filter(k=>phaseLayerState[k]).sort().join('|');
+    return Object.keys(presetLayers).find(k=>[...presetLayers[k]].sort().join('|')===active)||'custom';
+  }
+  const presetLabels={original:'Carte originale · territoires et cellules',before:'Masques avant correction',after:'Masques corrigés',rebuilt:'Reconstruction B',rebuiltCells:'Reconstruction B + cellules régénérées',anomalies:'Anomalies géographiques',custom:'Couches personnalisées'};
+  function updateMode(){
+    const preset=legacyView?'custom':matchingPreset();
+    const label=legacyView?'Comparaison historique · '+method:presetLabels[preset];
+    const active=Object.keys(phaseLayerState).filter(k=>phaseLayerState[k]);
+    const suffix=preset==='custom'&&!legacyView?' · '+(active.length?active.map(k=>document.querySelector('[data-phase-layer="'+k+'"]')?.parentElement.textContent.trim()).join(' / '):'aucune couche'):'';
+    const el=document.getElementById('mapMode');if(el)el.textContent=label+suffix;
+    for(const button of document.querySelectorAll('[data-preset]'))button.setAttribute('aria-pressed',String(button.dataset.preset===preset));
+    const select=document.getElementById('phaseCompare');if(select&&preset!=='custom')select.value=preset==='original'?'original':preset==='before'?'before':preset==='after'?'after':'custom';
+  }
+  function applyPreset(name){
+    if(!presetLayers[name])return;
+    legacyView=false;
+    for(const key of Object.keys(phaseLayerState))phaseLayerState[key]=presetLayers[name].includes(key);
+    syncLayers();updateMode();
+    loadPhase13Data().then(()=>draw()).catch(()=>{});draw();
+  }
+  for(const button of document.querySelectorAll('[data-preset]'))button.addEventListener('click',()=>applyPreset(button.dataset.preset));
+  document.getElementById('quickCompare').addEventListener('click',()=>applyPreset(matchingPreset()==='before'?'after':'before'));
+  function setMapOnly(on){
+    document.body.classList.toggle('map-only',on);
+    document.getElementById('mapOnlyExit').classList.toggle('hidden',!on);
+    if(on)closePhase13();
+  }
+  document.getElementById('mapOnly').onclick=()=>setMapOnly(true);
+  document.getElementById('mapOnlyExit').onclick=()=>setMapOnly(false);
+  document.addEventListener('keydown',e=>{if(e.key==='Escape'){if(document.body.classList.contains('map-only'))setMapOnly(false);else closePhase13()}});
+  function focusPhaseCity(id){phaseSelectedCity=Number(id);phaseSelectedFeature=null;const city=(graph.cells||[]).find(item=>Number(item.id)===Number(id));if(city)focusBounds({x:city.lon-.4,y:city.lat-.28,w:.8,h:.56});updatePhaseDetails();draw()}
+  function focusPhaseFeature(feature){phaseSelectedFeature=feature||null;phaseSelectedCity=null;focusBounds(geometryBounds(feature?.geometry));updatePhaseDetails();draw()}
   function searchPhase13(){const query=document.getElementById('phaseSearch').value.trim().toLocaleLowerCase('fr');if(!query)return;const code=query.toUpperCase();const feature=(phase13Territories.features||[]).find(item=>item.properties?.territoryCode===code&&item.properties?.layer==='experimental-mask');if(feature){focusPhaseFeature(feature);phaseSelectedCity=null;document.getElementById('phase13Result').textContent=`Masque ${code} · correction totale ${num((phase13Manifest.maskCorrections||[]).find(item=>item.territoryCode===code)?.gainedAreaKm2,3)} km² gagnés, ${num((phase13Manifest.maskCorrections||[]).find(item=>item.territoryCode===code)?.lostAreaKm2,3)} km² perdus.`;return}const cellsById=new Map((graph.cells||[]).map(item=>[String(item.id),item]));const city=[...cellsById.values()].find(item=>String(item.id)===query)||[...cellsById.values()].find(item=>item.name.toLocaleLowerCase('fr').includes(query));if(city){focusPhaseCity(city.id);return}document.getElementById('phase13Result').textContent=`Aucune ville, cellule ou territoryCode ne correspond à « ${query} ».`}
-  function selectPhaseAnomaly(index){const feature=phaseVisibleAnomalies[Number(index)];if(!feature)return;focusPhaseFeature(feature)}
-  document.getElementById('phase13Toggle').addEventListener('click',()=>phase13Mode?closePhase13():openPhase13().catch(()=>{}));document.getElementById('phase13Close').addEventListener('click',closePhase13);
-  document.getElementById('phaseCompare').addEventListener('change',event=>{const mode=event.target.value;const enabled={published:mode==='before'||mode==='overlay',baseline:mode==='before'||mode==='overlay'||mode==='difference',mask:mode==='after'||mode==='overlay'||mode==='difference',gained:mode==='difference',lost:mode==='difference'};for(const [key,value] of Object.entries(enabled)){phaseLayerState[key]=value;const input=document.querySelector(`[data-phase-layer="${key}"]`);if(input)input.checked=value}draw()});
-  for(const input of document.querySelectorAll('[data-phase-layer]'))input.addEventListener('change',()=>{phaseLayerState[input.dataset.phaseLayer]=input.checked;draw()});
+  function selectPhaseAnomaly(index){if(index==='')return;const feature=phaseVisibleAnomalies[Number(index)];if(!feature)return;focusPhaseFeature(feature)}
+  document.getElementById('phase13Toggle').addEventListener('click',()=>document.getElementById('phase13Panel').classList.contains('hidden')?openPhase13().catch(()=>{}):closePhase13());document.getElementById('phase13Close').addEventListener('click',closePhase13);
+  document.getElementById('phaseCompare').addEventListener('change',event=>{
+    const mode=event.target.value;
+    if(['original','before','after'].includes(mode)){applyPreset(mode);return}
+    if(mode==='overlay'||mode==='difference'){
+      legacyView=false;
+      for(const key of Object.keys(phaseLayerState))phaseLayerState[key]=['baseline','mask'].includes(key)||(mode==='difference'&&['gained','lost'].includes(key));
+      syncLayers();updateMode();event.target.value=mode;draw();
+    }
+  });
+  for(const input of document.querySelectorAll('[data-phase-layer]'))input.addEventListener('change',()=>{
+    legacyView=false;phaseLayerState[input.dataset.phaseLayer]=input.checked;updateMode();
+    loadPhase13Data().then(()=>draw()).catch(()=>{});draw();
+  });
   document.getElementById('phaseCategory').addEventListener('change',()=>{populatePhaseDiagnostics();draw()});document.getElementById('phaseSeverity').addEventListener('change',()=>{populatePhaseDiagnostics();draw()});
   document.getElementById('phaseAnomaly').addEventListener('change',event=>selectPhaseAnomaly(event.target.value));
   document.getElementById('phaseAdjacency').addEventListener('change',event=>{const value=event.target.value.replace(/^\+/,'');const feature=(phase13Topology?.features||[]).find(item=>item.properties?.pair===value&&['removed-published-adjacency','added-experimental-adjacency'].includes(item.properties?.layer));if(feature)focusPhaseFeature(feature)});
   document.getElementById('phaseSearch').addEventListener('keydown',event=>{if(event.key==='Enter')searchPhase13()});document.getElementById('phaseSearch').addEventListener('search',searchPhase13);
-  document.getElementById('phaseShortcuts').addEventListener('click',event=>{const key=event.target.closest('button')?.dataset.phaseShortcut;if(!key)return;const places={abu:{x:54.1,y:25.2,w:1.6,h:1.15},douala:{x:9.1,y:3.55,w:1.3,h:.95},slso:{x:-13,y:-2,w:67,h:26},krcx:{x:25,y:7,w:112,h:54},cyprus:{x:32.7,y:34.5,w:1.4,h:1.0},siachen:{x:75.5,y:34.2,w:3.2,h:2.2},dmz:{x:126.1,y:37.4,w:1.8,h:1.1},cuba:{x:-85,y:18,w:13,h:7}};if(key==='all373'){phaseLayerState.cities=true;document.querySelector('[data-phase-layer="cities"]').checked=true;document.getElementById('phaseCategory').value='city-outside-mask';document.getElementById('phaseSeverity').value='';populatePhaseDiagnostics();view={...fitView};phaseSelectedCity=null;phaseSelectedFeature=null;draw();return}focusBounds(places[key])});
+  document.getElementById('phaseShortcuts').addEventListener('click',event=>{const key=event.target.closest('button')?.dataset.phaseShortcut;if(!key)return;const places={abu:{x:54.1,y:25.2,w:1.6,h:1.15},douala:{x:9.1,y:3.55,w:1.3,h:.95},slso:{x:-13,y:-2,w:67,h:26},krcx:{x:25,y:7,w:112,h:54},cyprus:{x:32.7,y:34.5,w:1.4,h:1.0},siachen:{x:75.5,y:34.2,w:3.2,h:2.2},dmz:{x:126.1,y:37.4,w:1.8,h:1.1},cuba:{x:-85,y:18,w:13,h:7}};if(key==='all373'){phaseLayerState.cities=true;document.querySelector('[data-phase-layer="cities"]').checked=true;document.getElementById('phaseCategory').value='city-outside-mask';document.getElementById('phaseSeverity').value='';populatePhaseDiagnostics();phaseSelectedCity=null;phaseSelectedFeature=null;draw();return}focusBounds(places[key])});
   function updateDetails(pair){
     if(cellMode==='reconstructed'&&reconstructionMetadata){const m=reconstructionMetadata;
       if(!pair){const first=m.initialPolygonization,recovery=m.recoveryPolygonization,globalFallback=m.globalSourceContourFallback,validated=m.topologyValidated===true,source=reconstructionSummary?.source||{};const junctions=reconstructionSummary?.junctions||{},fusion=junctions.fusionAppliedCount??0,candidates=junctions.detectedNearbyCandidateCount??0,potential=junctions.potentialRedundantPairCount??0,clusters=junctions.potentialRedundantClusterCount??0,preserved=junctions.preservedDistinctPairCount??0;const failures=(m.topologyValidationFailureReasons||[]).join(' · ');details.innerHTML=`<strong>Cellules expérimentales · ${results.methods[method]?.label||method}${method==='adaptive'?' · priorité expérimentale':''}</strong><br><span class="measure">${num(m.cellCount,0)} cellules · ${m.territoryCount} territoires · ${num(m.cellsRegeneratedFromVoronoiCount,0)} recalculées depuis les villes · ${num(m.sourceCellGeometryFallbackCount,0)} reprises géométriques source · surface gagnée ${num(m.cellGainedKm2,1)} km² · perdue ${num(m.cellLostKm2,1)} km² · côte modifiée ${num(m.coastBoundarySymmetricDifferenceKm,2)} km</span><br><span class="legend">${m.invalidCellCount} cellule invalide · ${m.cellAdjacencyLostCount} adjacence perdue · ${m.cellAdjacencyCreatedCount} créée · ${m.locallyRestoredBorderCount} frontières restaurées · fusions appliquées ${fusion} · ${potential}/${candidates} paires candidates dans ${clusters} groupes · ${preserved} paires préservées.</span><br><span class="warning">Source : ${source.sourceInvalidCellCount??'—'} cellule invalide · ${source.sourceSeedOutsideTerritoryCount??'—'} villes hors territoire source · ${source.sourceTerritoryOverlapPairCount??'—'} couples de territoires chevauchés (${num(source.sourceTerritoryOverlapPairwiseAreaKm2,1)} km² cumulés par paires).</span><br><span class="${validated?'legend':'warning'}">${validated?'Contrôles topologiques réussis.':`${globalFallback?'Contours territoriaux source conservés; simplification non appliquée mondialement. ':''}Reconstruction non validée${failures?`: ${failures}`:''}. Polygonisation initiale : ${first?.assignedTerritoryCount??'—'}/${m.territoryCount} territoires, ${first?.missingTerritories?.length??'—'} absents ; reprise locale : ${recovery?.assignedTerritoryCount??'—'}/${m.territoryCount} territoires.`}</span>`;return}
@@ -243,7 +561,7 @@
     }catch(error){cellMode='source';document.getElementById('reconstruct').setAttribute('aria-pressed','false');status.textContent='Géométrie reconstruite indisponible ou invalide.';fallback.classList.remove('hidden')}
     draw();
   }
-  function setMethod(next){method=next;for(const id of methodIds)document.getElementById(id).classList.toggle('active',id===next);
+  function setMethod(next){legacyView=true;method=next;for(const id of methodIds)document.getElementById(id).classList.toggle('active',id===next);
     if(next==='original'){cellMode='source';document.getElementById('reconstruct').setAttribute('aria-pressed','false')}
     if(results)updatePairOptions();if(cellMode==='reconstructed'&&next!=='original')loadReconstruction(next);else if(scope==='pair')fitPair();else draw();
   }
@@ -251,23 +569,24 @@
   function fitPair(){const pair=results.pairs[pairIndex],geometry=method==='original'?pair.source.geometry:pair.variants[method].geometry,b=bounds(geometry);if(b)view=b;draw()}
   pairSelect.addEventListener('change',()=>{pairIndex=Number(pairSelect.value);scope='pair';document.getElementById('world').classList.remove('active');anomalySelect.value='';fitPair()});
   anomalySelect.addEventListener('change',()=>{const item=reconstructionSummary?.source?.missingDirectCellBoundaryEdges?.[Number(anomalySelect.value)];if(!item)return;const key=[item.territoryA,item.territoryB].sort().join('-'),index=results.pairs.findIndex(pair=>pair.key===key);if(index>=0){pairIndex=index;pairSelect.value=String(index);scope='pair';document.getElementById('world').classList.remove('active');fitPair()}else{scope='world';draw();details.innerHTML=`<strong class="pair">Anomalie ${item.cellA}–${item.cellB} · ${key}</strong><br><span class="measure">${item.classification} · écart minimal ${num(item.nearestBoundaryDistanceMeters,2)} m · propriétaires ${item.ownerA}/${item.ownerB}</span>`}});
-  document.getElementById('world').onclick=()=>{scope='world';view={...fitView};document.getElementById('world').classList.add('active');draw()};
+  document.getElementById('world').onclick=()=>{legacyView=false;applyPreset('original');scope='world';view={...fitView};document.getElementById('world').classList.add('active');draw()};
   for(const id of methodIds)document.getElementById(id).addEventListener('click',()=>setMethod(id));
-  document.getElementById('reconstruct').onclick=()=>{cellMode='reconstructed';method=method==='original'?'adaptive':method;for(const id of methodIds)document.getElementById(id).classList.toggle('active',id===method);document.getElementById('reconstruct').setAttribute('aria-pressed','true');loadReconstruction(method)};
+  document.getElementById('reconstruct').onclick=()=>{legacyView=true;cellMode='reconstructed';method=method==='original'?'adaptive':method;for(const id of methodIds)document.getElementById(id).classList.toggle('active',id===method);document.getElementById('reconstruct').setAttribute('aria-pressed','true');loadReconstruction(method)};
   document.getElementById('plus').onclick=()=>zoom(1.5);document.getElementById('minus').onclick=()=>zoom(1/1.5);document.getElementById('fit').onclick=()=>{view={...fitView};draw()};
-  function zoom(f,cx=canvas.clientWidth/2,cy=canvas.clientHeight/2){const scale=Math.min(canvas.clientWidth/view.w,canvas.clientHeight/view.h),wx=view.x+(cx-(canvas.clientWidth-view.w*scale)/2)/scale,wy=view.y+view.h-(cy-(canvas.clientHeight-view.h*scale)/2)/scale;view.w/=f;view.h/=f;const nextScale=Math.min(canvas.clientWidth/view.w,canvas.clientHeight/view.h);view.x=wx-(cx-(canvas.clientWidth-view.w*nextScale)/2)/nextScale;view.y=wy-view.h+(cy-(canvas.clientHeight-view.h*nextScale)/2)/nextScale;draw()}
+  function zoom(f,cx=canvas.clientWidth/2,cy=canvas.clientHeight/2){const scale=Math.min(canvas.clientWidth/view.w,canvas.clientHeight/view.h),wx=view.x+(cx-(canvas.clientWidth-view.w*scale)/2)/scale,wy=view.y+view.h-(cy-(canvas.clientHeight-view.h*scale)/2)/scale;const nextW=Math.max(.00001,Math.min(720,view.w/f));f=view.w/nextW;view.w=nextW;view.h/=f;const nextScale=Math.min(canvas.clientWidth/view.w,canvas.clientHeight/view.h);view.x=wx-(cx-(canvas.clientWidth-view.w*nextScale)/2)/nextScale;view.y=wy-view.h+(cy-(canvas.clientHeight-view.h*nextScale)/2)/nextScale;drawView()}
   const pointers=new Map();let lastDistance=0,lastCenter=null;
   canvas.addEventListener('pointerdown',event=>{try{canvas.setPointerCapture(event.pointerId)}catch{}pointers.set(event.pointerId,{x:event.clientX,y:event.clientY});if(pointers.size===2){const points=[...pointers.values()];lastDistance=Math.hypot(points[0].x-points[1].x,points[0].y-points[1].y);lastCenter={x:(points[0].x+points[1].x)/2,y:(points[0].y+points[1].y)/2}}});
-  canvas.addEventListener('pointermove',event=>{if(!pointers.has(event.pointerId))return;const before=pointers.get(event.pointerId),dx=event.clientX-before.x,dy=event.clientY-before.y;pointers.set(event.pointerId,{x:event.clientX,y:event.clientY});canvas.dataset.lastGesture=pointers.size>=2?'pinch':'pan';if(pointers.size<2)canvas.dataset.panCount=String(Number(canvas.dataset.panCount||0)+1);if(pointers.size>=2){const points=[...pointers.values()],distance=Math.hypot(points[0].x-points[1].x,points[0].y-points[1].y),center={x:(points[0].x+points[1].x)/2,y:(points[0].y+points[1].y)/2};if(lastDistance>0)zoom(distance/lastDistance,center.x-canvas.getBoundingClientRect().left,center.y-canvas.getBoundingClientRect().top);if(lastCenter){const scale=Math.min(canvas.clientWidth/view.w,canvas.clientHeight/view.h);view.x-=(center.x-lastCenter.x)/scale;view.y+=(center.y-lastCenter.y)/scale;draw()}lastDistance=distance;lastCenter=center}else{const scale=Math.min(canvas.clientWidth/view.w,canvas.clientHeight/view.h);view.x-=dx/scale;view.y+=dy/scale;draw()}});
+  canvas.addEventListener('pointermove',event=>{if(!pointers.has(event.pointerId))return;const before=pointers.get(event.pointerId),dx=event.clientX-before.x,dy=event.clientY-before.y;pointers.set(event.pointerId,{x:event.clientX,y:event.clientY});canvas.dataset.lastGesture=pointers.size>=2?'pinch':'pan';if(pointers.size<2)canvas.dataset.panCount=String(Number(canvas.dataset.panCount||0)+1);if(pointers.size>=2){const points=[...pointers.values()],distance=Math.hypot(points[0].x-points[1].x,points[0].y-points[1].y),center={x:(points[0].x+points[1].x)/2,y:(points[0].y+points[1].y)/2};if(lastDistance>0)zoom(distance/lastDistance,center.x-canvas.getBoundingClientRect().left,center.y-canvas.getBoundingClientRect().top);if(lastCenter){const scale=Math.min(canvas.clientWidth/view.w,canvas.clientHeight/view.h);view.x-=(center.x-lastCenter.x)/scale;view.y+=(center.y-lastCenter.y)/scale;drawView()}lastDistance=distance;lastCenter=center}else{const scale=Math.min(canvas.clientWidth/view.w,canvas.clientHeight/view.h);view.x-=dx/scale;view.y+=dy/scale;drawView()}});
   function endPointer(event){pointers.delete(event.pointerId);if(pointers.size<2){lastDistance=0;lastCenter=null}}
   canvas.addEventListener('pointerup',endPointer);canvas.addEventListener('pointercancel',endPointer);canvas.addEventListener('wheel',event=>{event.preventDefault();zoom(event.deltaY<0?1.15:1/1.15,event.offsetX,event.offsetY)},{passive:false});
   function populateAnomalies(){const rows=reconstructionSummary?.source?.missingDirectCellBoundaryEdges||[];for(let i=0;i<rows.length;i++){const row=rows[i],option=document.createElement('option');option.value=String(i);option.textContent=`${row.territoryA}–${row.territoryB} · ${row.classification} · ${num(row.nearestBoundaryDistanceMeters,1)} m`;anomalySelect.appendChild(option)}}
   Promise.all([fetchData('voronoi-graph.json').then(response=>{if(!response.ok)throw Error('graph');return response.json()}),fetchData('global-frontier-results.json').then(response=>response.ok?response.json():null),fetchData('global-frontier-reconstruction-summary.json').then(response=>response.ok?response.json():null)]).then(([g,r,s])=>{
-    graph=g;results=r||{source:{cellCount:(g.cells||[]).length,territoryCount:new Set((g.cells||[]).map(cell=>cell.territoryCode)).size},pairs:[],methods:{}};reconstructionSummary=s;cells=g.cells||[];cellsByTerritory=loadCellsByTerritory(cells);updatePairOptions();populateAnomalies();fitView={x:-180,y:-90,w:360,h:180};view={...fitView};status.textContent=`${cells.length.toLocaleString('fr-FR')} cellules source · ${results.source.territoryCount} territoires · ${results.pairs.length} frontières candidates`;for(const selector of ['#pair','#anomaly','#reconstruct','#original','#ref40','#ref85','#protected','#adaptive'])document.querySelector(selector).disabled=!r;resize();draw()
+    graph=g;document.getElementById('legacyAvailability').classList.toggle('hidden',!!r);results=r||{source:{cellCount:(g.cells||[]).length,territoryCount:new Set((g.cells||[]).map(cell=>cell.territoryCode)).size},pairs:[],methods:{}};reconstructionSummary=s;cells=g.cells||[];cellsByTerritory=loadCellsByTerritory(cells);updatePairOptions();populateAnomalies();fitView={x:-180,y:-90,w:360,h:180};view={...fitView};status.textContent=`${cells.length.toLocaleString('fr-FR')} cellules source · ${results.source.territoryCount} territoires · ${results.pairs.length} frontières candidates`;for(const selector of ['#pair','#anomaly','#reconstruct','#original','#ref40','#ref85','#protected','#adaptive'])document.querySelector(selector).disabled=!r;resize();draw()
   }).catch(()=>{fallback.classList.remove('hidden');status.textContent='Données de comparaison indisponibles'});
   new ResizeObserver(resize).observe(canvas);
 })();
 </script>
 </body>
 </html>
+
 

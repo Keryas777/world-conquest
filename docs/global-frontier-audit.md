@@ -440,3 +440,48 @@ La publication du viewer de contrôle de la phase 1.3 est active. La PR #71 rest
 ### Coût et périmètre
 
 Aucun abonnement ni produit payant n’a été activé. Les assets statiques sont gratuits selon la documentation Cloudflare, tandis que les invocations du Worker suivent le forfait du compte. La lecture des abonnements a été refusée par l’API avec HTTP 403. Le forfait et la facturation effective n’ont donc pas pu être vérifiés indépendamment. Aucun réglage d’un autre projet n’a été modifié.
+
+
+## Viewer mobile et performances — 19 décembre 2026
+
+La validation physique ergonomique du 19 décembre a été refusée. La refonte du viewer conserve la PR #71 en brouillon, le Worker privé, son URL, Access et les données de l’artefact `16817694122`. SHA-256 de l’archive `76e9ad1b3d035ac0b56561dd47b7387ab3cf1190922a2ed1edd71fec6bc2e221`. Aucun calcul géographique n’a été relancé.
+
+### Corrections
+
+- Panneau inférieur escamotable, commandes principales compactes, mode cartographique plein écran, métadonnées et diagnostics repliés.
+- Les panneaux et les préréglages conservent le centre, le zoom et les sélections. Le retour au monde est explicite. Le bandeau indique les couches affichées.
+- Préréglages pour la carte originale, les masques avant et corrigés, la reconstruction B, B avec cellules régénérées et les anomalies. Les couches manuelles restent disponibles. Les comparaisons historiques sans données sont signalées indisponibles.
+- Les surfaces très faibles utilisent une notation scientifique si l’arrondi les masquerait. Les contours territoriaux et cellulaires ont des styles distincts.
+- Instrumentation du rendu, index spatial, exclusion des éléments hors champ, chemins graphiques mis en cache et niveaux de détail à l’écran. Un cache raster avec marge accompagne les gestes, puis le rendu détaillé est restauré après leur arrêt. Les coordonnées canoniques restent intactes.
+
+### Qualification
+
+Tests WebKit mobile sur 320×568, 375×667, 390×844, 430×932 et 844×390. Les tests couvrent les couches, la fermeture et la réouverture, la comparaison au même cadrage, les filtres et la sélection, le plein écran, le pincement, le déplacement, l’absence de débordement horizontal et l’exclusion hors écran. Ils ne mesurent pas un iPhone physique.
+
+Le benchmark local compare les mêmes séquences de 24 images sur WebKit émulé, profil iPhone 13, 390×844. Les durées de rendu JavaScript incluent les appels Canvas et ne mesurent pas le temps GPU. Les intervalles incluent la planification du navigateur. Les valeurs sont sensibles à la charge de la machine.
+
+| Scénario WebKit émulé | FPS avant | FPS après | Rendu JS moyen avant / après | Intervalle p95 avant / après |
+| --- | ---: | ---: | ---: | ---: |
+| Masques, déplacement | 5,3 | 60,3 | 116,0 / 0,17 ms | 239 / 24 ms |
+| Masques, zoom | 5,6 | 38,5 | 113,5 / 2,75 ms | 254 / 80 ms |
+| B et cellules, déplacement | 1,9 | 53,5 | 257,4 / 0,08 ms | 652 / 29 ms |
+| B et cellules, zoom | 2,1 | 36,7 | 250,2 / 5,25 ms | 608 / 65 ms |
+
+La version précédente redessinait les couches à chaque mouvement. Le rendu optimisé réutilise le cache raster pendant les gestes et rafraîchit les géométries visibles à la stabilisation ou lorsque le cache ne couvre plus la vue. Pour B avec cellules, l’échantillon de vue complète passe de 11 127 géométries et 1 638 431 sommets à 6 067 géométries et 75 356 sommets graphiques. Les deux mesures comptent les géométries réellement parcourues par chaque moteur, avec une marge de cache pour le nouveau. Les chiffres de mémoire du tas ne sont pas exposés par ce WebKit. Les performances GPU et l’iPhone physique restent à mesurer.
+
+### Enseignements pour Godot et C#
+
+- Conserver les données canoniques séparées des représentations graphiques.
+- Découper les géométries en régions spatiales et ne soumettre que les éléments visibles.
+- Préparer les maillages et niveaux de détail hors des interactions. Réutiliser les ressources graphiques et regrouper les tracés compatibles.
+- Mesurer séparément le temps du thread principal, le temps GPU, les appels de dessin et la mémoire sur appareil. Vérifier les frontières et les anomalies à la résolution de diagnostic.
+
+### Publication privée
+
+Le déploiement Cloudflare `33b43468-6545-4c36-9a80-f111b9dd7507` utilise la version `bd42bbfa-024a-4739-b4b0-cc904547b3c8` à 100 % sur le Worker existant. Seul l’HTML a été envoyé. Les 32 autres fragments de données ont été réutilisés. Identifiant d’upload Cloudflare du nouvel HTML `c7a387c0e6bffa5201de3dd86cd469c4`.
+
+L’application Access existante conserve une seule identité autorisée et One-Time PIN comme seul fournisseur. Les prévisualisations restent désactivées. Le navigateur sans session a atteint la page de connexion Cloudflare Access. Aucun produit payant n’a été activé. La lecture du forfait reste indisponible avec les permissions du connecteur.
+
+### Contrôle physique à effectuer
+
+Ouvrir le viewer privé dans Safari sur iPhone et saisir le PIN reçu par e-mail. Sélectionner B avec cellules régénérées, fermer puis rouvrir le panneau et vérifier que le cadrage et les couches persistent. Basculer avant/après au même endroit, essayer le pincement et le déplacement, puis ouvrir les diagnostics et le volet de performances. Relever les FPS et les ralentissements sur une vue mondiale et une vue locale. La cible proposée est 60 FPS, avec 30 FPS comme minimum acceptable. La validation physique reste à obtenir.

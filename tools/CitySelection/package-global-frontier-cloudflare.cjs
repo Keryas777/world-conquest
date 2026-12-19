@@ -31,8 +31,10 @@ function read(name) {
 
 function main() {
   const html = read('index.html');
-  if (html.length > 100000 || gitBlobSha1(html) !== '0f3c55fb5f4f7beec3a5997f90c8f6b9897960f1')
-    throw new Error('The multi-file viewer does not match the previously validated Phase 1.3 viewer source.');
+  const source = fs.readFileSync(path.resolve('docs/global-frontier-lab.html'));
+  if (html.length > 150000 || !html.equals(source) ||
+      !html.includes(Buffer.from('id="phase13Panel"')) || !html.includes(Buffer.from('function renderMap()')))
+    throw new Error('The packaged viewer does not match the current viewer source.');
   const inputManifestBytes = read('global-frontier-phase13-input-manifest.json');
   const inputManifest = JSON.parse(inputManifestBytes.toString('utf8'));
   const manifest = JSON.parse(read('global-frontier-inspection-manifest.json').toString('utf8'));
@@ -104,4 +106,5 @@ function main() {
 }
 
 main();
+
 
