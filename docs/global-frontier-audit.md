@@ -485,3 +485,9 @@ L’application Access existante conserve une seule identité autorisée et One-
 ### Contrôle physique à effectuer
 
 Ouvrir le viewer privé dans Safari sur iPhone et saisir le PIN reçu par e-mail. Sélectionner B avec cellules régénérées, fermer puis rouvrir le panneau et vérifier que le cadrage et les couches persistent. Basculer avant/après au même endroit, essayer le pincement et le déplacement, puis ouvrir les diagnostics et le volet de performances. Relever les FPS et les ralentissements sur une vue mondiale et une vue locale. La cible proposée est 60 FPS, avec 30 FPS comme minimum acceptable. La validation physique reste à obtenir.
+
+### Résultat de la CI après publication
+
+Le [run 50554098611](https://github.com/Keryas777/world-conquest/actions/runs/50554098611) a réussi pour le commit `efe24c31445218fb00c0f8aa8ecb99f381158de8`. Les tests WebKit mobiles et la préparation du paquet ont réussi. Les étapes de reconstruction et de qualification géographique ont été ignorées. La PR #71 reste ouverte en brouillon et non fusionnée.
+
+La vérification fonctionnelle authentifiée du déploiement reste à terminer après saisie du PIN. La qualification sur iPhone physique reste à effectuer.
