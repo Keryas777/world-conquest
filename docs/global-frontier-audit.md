@@ -547,3 +547,17 @@ Valider les corrections territoriales qui retirent des contacts historiques, exa
 ### Viewer et contrôles
 
 Le mode Anomalies affiche un fond territorial discret. La comparaison rapide conserve la sélection et le cadrage pendant le basculement des masques. Les tests WebKit mobiles locaux ont réussi sur cinq dimensions, y compris la sélection et la conservation du cadrage. La validation sur iPhone physique de cette modification reste à effectuer. Aucune géométrie n’a été modifiée.
+
+### Publication privée et qualification de l’interface
+
+Le [run 51201205330](https://github.com/Keryas777/world-conquest/actions/runs/51201205330) a réussi pour `65e2873ffd96044973188202b4cbf01f23f6fbe6`. La compilation et le contrôle JavaScript ont réussi. Les tests WebKit mobiles ont réussi sur cinq dimensions et le paquet compressé a été produit. Les étapes de reconstruction et de qualification géographique globale ont été ignorées.
+
+Le Worker privé existant a été mis à jour avec la page de ce commit et les couches compressées déjà qualifiées de l’artefact 16817694122. Le déploiement `b12349ba-fd7a-45f0-b2b7-9647d38f9b3c` sert la version `8dae31ca-4077-4beb-b9df-a51bfc32a720` à 100 %. Seule la page HTML était absente du stockage d’actifs. Les 32 autres fragments ont été réutilisés. Aucun produit payant n’a été activé.
+
+L’application Access existante conserve le code à usage unique et une seule adresse autorisée. Les URL de prévisualisation restent désactivées. Le navigateur a affiché la page de connexion privée. Le contrôle fonctionnel authentifié reste à confirmer.
+
+### Politique proposée pour les villes
+
+Conserver les identifiants, les coordonnées, territoryCode et ownerCode. Vérifier d’abord la concordance avec la source de ville, puis la couverture par les composantes du masque attendu et des autres masques. Examiner les sources cartographiques locales en cas de décalage. Classer séparément les problèmes de résolution, les cas côtiers et les décisions territoriales. Toute réaffectation ou modification de quota exige une validation humaine. Les huit fiches éloignées ont été comparées à GeoNames et concordent avec les coordonnées sources. Deux de ces cas sont couverts par un autre masque. Les 67 cas couverts par un autre masque restent à examiner.
+
+L’audit détaillé privé conserve les résultats par cas, les sources et les essais. L’archive SHA-256 est `3b3dc849e6c2bf41beb98b83787ad89875a3027b2eda4575f00cdde8a7d59c00`. Les données canoniques restent inchangées. La PR demeure ouverte en brouillon.
