@@ -491,3 +491,59 @@ Ouvrir le viewer privé dans Safari sur iPhone et saisir le PIN reçu par e-mail
 Le [run 50554098611](https://github.com/Keryas777/world-conquest/actions/runs/50554098611) a réussi pour le commit `efe24c31445218fb00c0f8aa8ecb99f381158de8`. Les tests WebKit mobiles et la préparation du paquet ont réussi. Les étapes de reconstruction et de qualification géographique ont été ignorées. La PR #71 reste ouverte en brouillon et non fusionnée.
 
 La vérification fonctionnelle authentifiée du déploiement reste à terminer après saisie du PIN. La qualification sur iPhone physique reste à effectuer.
+
+
+## Phase 1.4 — qualification ciblée du 23 décembre 2026
+
+# Qualification géographique 1.4
+
+## État et méthode
+
+Analyse ciblée des artefacts de la phase 1.3, sans relancer la reconstruction mondiale. La base analysée compte 243 territoires et 9 895 cellules, toutes valides et non vides dans le contrôle indépendant Shapely. Les géométries canoniques et les données de production restent inchangées.
+
+Le graphe source a été vérifié par SHA-256. Les contacts et intersections ont été mesurés sur les géométries exportées. Le code historique découpe chaque cellule par son masque puis prépare le GeoJSON à neuf décimales, avec des possibilités de réparation ou de conservation de la précision initiale. Les états intermédiaires nécessaires pour attribuer chaque défaut à une étape précise ne sont pas disponibles.
+
+## Adjacences
+
+| Contrôle | Résultat |
+| --- | --- |
+| Territoires | 341 arêtes historiques, 322 contacts linéaires corrigés, 19 écarts |
+| Cellules | 26 561 arêtes historiques, 26 177 contacts linéaires exacts, 292 admis par tolérance, 92 perdus, aucun ajouté |
+| 19 écarts territoriaux | 5 contacts présents sur le masque initial puis retirés, 14 arêtes historiques sans contact exact sur le masque initial |
+| 92 écarts cellulaires | 69 lignes source absentes d’au moins un masque corrigé, 22 contacts source ponctuels ou courts, 1 ligne source encore présente dans les deux masques à examiner |
+| 292 contacts tolérés | 206 intersections multipoints, 54 points et 32 contacts disjoints. Aucun contact linéaire exact supérieur au seuil du contrôle |
+
+Les 19 écarts et les 92 contacts sont documentés individuellement. Les 292 contacts passent le test historique des tampons, qui peut accepter des contacts ponctuels. Les contacts géométriques ne déterminent pas les déplacements autorisés en jeu. Les décisions territoriales et la définition fonctionnelle des frontières doivent être validées séparément.
+
+## Anneaux
+
+Les 7 anneaux de l’union des masques correspondent spatialement à 7 des 1 577 anneaux de l’union des cellules. Les 1 570 anneaux supplémentaires ont leur point représentatif dans un masque corrigé. Leur surface diagnostique cumulée est de 152,79 m², avec une médiane de 0,046 m² et un maximum de 1,250 m². L’identité de surface globale C# donne un écart de 153,75 m² avec sa propre méthode. Les deux mesures ne sont pas strictement interchangeables.
+
+Les 1 570 anneaux respectent une enveloppe géométrique compatible avec la grille de neuf décimales. Cette compatibilité ne prouve pas une cause unique. Les anneaux ont 3 cellules proches dans 1 521 cas et 4 dans 49 cas. La répartition par zones de longitude et hémisphère figure dans le bilan privé. Le découpage indépendant, l’arrondi, les réparations locales et l’union restent des étapes à instrumenter pour établir la cause de chaque résidu.
+
+## Chevauchements
+
+Les 2 360 intersections interterritoriales positives représentent 156,19 m² cumulés avec la mesure sphérique indépendante. Médiane 0,0312 m², 90e percentile 0,1689 m², 99e percentile 0,5462 m², maximum 0,8993 m². Pour 2 340 paires, le chevauchement n’est pas soutenu par un chevauchement commun des deux masques exportés. Les 20 autres présentent une intersection partielle avec les masques. Le cumul de la partie commune aux deux masques est inférieur à 0,000003 m², à la précision de l’overlay local.
+
+Un essai de nœudage commun sur les 20 plus grands chevauchements et 40 autres paires donne 60 résultats valides et sans intersection surfacique mesurée. La différence symétrique cumulée des unions locales atteint 19,55 m². Les résultats ne prouvent pas la stabilité avec les cellules voisines. Un essai distinct sur 20 anneaux réduit le manque local cumulé de 16,33 à 1,05 m², avec 17,40 m² de changement d’union. Il reste des résidus. Aucune correction n’a été adoptée.
+
+La piste à poursuivre consiste à construire un réseau partagé, découper les faces une seule fois, attribuer chaque face à une cellule puis sérialiser les frontières communes une seule fois. Avant toute adoption, vérifier les surfaces, les adjacences, les voisins et les résultats après aller-retour sur une région complète. Une précision plus grossière appliquée séparément aux cellules ne résout pas le problème.
+
+## Villes
+
+L’inventaire contient 373 villes hors de leur masque attendu, dont 67 dans un autre masque et 8 à plus de 10 km. Deux villes appartiennent aux deux groupes. Les 373 coordonnées concordent avec le graphe source. Le fichier privé cities.jsonl conserve territoryCode et ownerCode et indique les autres masques, la distance et les pistes d’examen.
+
+Les catégories de travail sont des candidates et ne constituent pas une preuve d’erreur d’affectation ou de contestation. Les huit cas éloignés et les 67 cas couverts par un autre masque nécessitent une vérification des sources cartographiques et des coordonnées. Les cas de littoral, d’île absente ou de précision des sources doivent être confirmés avant toute modification. Aucune ville, affectation ou quota n’a été modifié. Une décision humaine est indispensable pour les cas géopolitiques.
+
+## Proposition pour la spécification vivante
+
+Ajouter une section de qualification expérimentale indiquant que les géométries de phase 1.3 restent la référence de comparaison, que l’adjacence fonctionnelle est à définir et que la correction par réseau partagé reste à qualifier. Conserver les décisions de frontières contestées et de quotas au statut À TRANCHER. Soumettre cette proposition à validation avant modification des règles validées.
+
+## Décisions restantes
+
+Valider les corrections territoriales qui retirent des contacts historiques, examiner la ligne cellulaire encore présente dans les deux masques et décider des cas géopolitiques et de villes. Obtenir les états intermédiaires ou une instrumentation ciblée pour séparer les causes d’arrondi, de découpage et d’union. La base n’est pas déclarée définitivement qualifiée tant que ces points restent ouverts.
+
+
+### Viewer et contrôles
+
+Le mode Anomalies affiche un fond territorial discret. La comparaison rapide conserve la sélection et le cadrage pendant le basculement des masques. Les tests WebKit mobiles locaux ont réussi sur cinq dimensions, y compris la sélection et la conservation du cadrage. La validation sur iPhone physique de cette modification reste à effectuer. Aucune géométrie n’a été modifiée.

@@ -363,7 +363,9 @@ body.map-only .controls{top:calc(8px + env(safe-area-inset-top))}
     if(cell&&extent<(layer==='sourceCells'&&!phase13Territories?0.45:1.4))return;
     const pointParts=record.parts.filter(p=>p.kind==='point');
     let style;
-    if(layer==='published')style=[color(feature.properties?.territoryCode||''),'#405e43',.92];
+    if(layer==='mask'&&diagnosticContext())style=['#708778','#465f50',.88];
+    else if(layer==='baseline'&&diagnosticContext())style=['#847c68','#625842',.88];
+    else if(layer==='published')style=[color(feature.properties?.territoryCode||''),'#405e43',.92];
     else if(layer==='sourceCells')style=[color(feature.properties?.code||''),'#43554a',.20];
     else if(layer==='cells')style=['#9c7dd4','#6740a2',.14];
     else style=phaseStyles[feature.properties?.layer]||['#64748b','#334155',.7];
@@ -476,8 +478,9 @@ body.map-only .controls{top:calc(8px + env(safe-area-inset-top))}
   const presetLayers={
     original:['published','sourceCells'],before:['baseline'],after:['mask'],
     rebuilt:['rebuilt'],rebuiltCells:['rebuilt','cells'],
-    anomalies:['cities','overlap','holes','components','invalid','adjacency']
+    anomalies:['mask','cities','overlap','holes','components','invalid','adjacency']
   };
+  function diagnosticContext(){return phaseLayerState.cities||phaseLayerState.overlap||phaseLayerState.holes||phaseLayerState.components||phaseLayerState.invalid||phaseLayerState.adjacency}
   function syncLayers(){
     for(const input of document.querySelectorAll('[data-phase-layer]'))input.checked=!!phaseLayerState[input.dataset.phaseLayer];
   }
@@ -488,9 +491,9 @@ body.map-only .controls{top:calc(8px + env(safe-area-inset-top))}
   const presetLabels={original:'Carte originale · territoires et cellules',before:'Masques avant correction',after:'Masques corrigés',rebuilt:'Reconstruction B',rebuiltCells:'Reconstruction B + cellules régénérées',anomalies:'Anomalies géographiques',custom:'Couches personnalisées'};
   function updateMode(){
     const preset=legacyView?'custom':matchingPreset();
-    const label=legacyView?'Comparaison historique · '+method:presetLabels[preset];
+    const label=legacyView?'Comparaison historique · '+method:diagnosticContext()&&(phaseLayerState.mask||phaseLayerState.baseline)?'Anomalies géographiques · '+(phaseLayerState.mask?'masques corrigés':'masques avant correction'):presetLabels[preset];
     const active=Object.keys(phaseLayerState).filter(k=>phaseLayerState[k]);
-    const suffix=preset==='custom'&&!legacyView?' · '+(active.length?active.map(k=>document.querySelector('[data-phase-layer="'+k+'"]')?.parentElement.textContent.trim()).join(' / '):'aucune couche'):'';
+    const suffix=preset==='custom'&&!legacyView&&!diagnosticContext()?' · '+(active.length?active.map(k=>document.querySelector('[data-phase-layer="'+k+'"]')?.parentElement.textContent.trim()).join(' / '):'aucune couche'):'';
     const el=document.getElementById('mapMode');if(el)el.textContent=label+suffix;
     for(const button of document.querySelectorAll('[data-preset]'))button.setAttribute('aria-pressed',String(button.dataset.preset===preset));
     const select=document.getElementById('phaseCompare');if(select&&preset!=='custom')select.value=preset==='original'?'original':preset==='before'?'before':preset==='after'?'after':'custom';
@@ -503,7 +506,14 @@ body.map-only .controls{top:calc(8px + env(safe-area-inset-top))}
     loadPhase13Data().then(()=>draw()).catch(()=>{});draw();
   }
   for(const button of document.querySelectorAll('[data-preset]'))button.addEventListener('click',()=>applyPreset(button.dataset.preset));
-  document.getElementById('quickCompare').addEventListener('click',()=>applyPreset(matchingPreset()==='before'?'after':'before'));
+  document.getElementById('quickCompare').addEventListener('click',()=>{
+    if(diagnosticContext()&&(phaseLayerState.mask||phaseLayerState.baseline)){
+      const showBefore=!phaseLayerState.baseline;
+      phaseLayerState.baseline=showBefore;phaseLayerState.mask=!showBefore;
+      syncLayers();updateMode();draw();return;
+    }
+    applyPreset(matchingPreset()==='before'?'after':'before');
+  });
   function setMapOnly(on){
     document.body.classList.toggle('map-only',on);
     document.getElementById('mapOnlyExit').classList.toggle('hidden',!on);
