@@ -567,3 +567,7 @@ L’audit détaillé privé conserve les résultats par cas, les sources et les 
 Le contrôle authentifié a confirmé le chargement du viewer privé, le fond des anomalies et le basculement avant/après à cadrage constant. Il a révélé que le filtre de catégorie se réinitialisait au rafraîchissement de la liste. La catégorie sélectionnée est désormais conservée. Le test vérifie les 746 entrées avant/après de la catégorie des villes, en plus de la conservation de la sélection et du cadrage. Les cinq formats WebKit locaux ont réussi.
 
 Le [run 51202906312](https://github.com/Keryas777/world-conquest/actions/runs/51202906312) a également réussi pour le commit `e64030a990f5033a99a742893ce292fca1eb259c`, sans reconstruction géographique. La correction du filtre fait l’objet d’une nouvelle qualification du viewer.
+
+### Publication finale du filtre
+
+Le [run 51204348611](https://github.com/Keryas777/world-conquest/actions/runs/51204348611) a réussi pour `f8048e2d176824bd260037c73ea45e5215dea9c3`. La reconstruction et la qualification géographique globale ont été ignorées. Le déploiement Cloudflare `79d7ecf7-f6be-425a-aef0-cb66da48975f` sert la version `ef1ab46d-f12b-4ce1-ad93-bb6315afae58` à 100 %. Le contrôle authentifié a confirmé le fond territorial et la conservation du filtre des villes avec 746 entrées avant/après. Le budget reste de 0 €, les aperçus sont désactivés et la politique Access est inchangée.
