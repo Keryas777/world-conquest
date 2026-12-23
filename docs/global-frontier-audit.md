@@ -561,3 +561,9 @@ L’application Access existante conserve le code à usage unique et une seule a
 Conserver les identifiants, les coordonnées, territoryCode et ownerCode. Vérifier d’abord la concordance avec la source de ville, puis la couverture par les composantes du masque attendu et des autres masques. Examiner les sources cartographiques locales en cas de décalage. Classer séparément les problèmes de résolution, les cas côtiers et les décisions territoriales. Toute réaffectation ou modification de quota exige une validation humaine. Les huit fiches éloignées ont été comparées à GeoNames et concordent avec les coordonnées sources. Deux de ces cas sont couverts par un autre masque. Les 67 cas couverts par un autre masque restent à examiner.
 
 L’audit détaillé privé conserve les résultats par cas, les sources et les essais. L’archive SHA-256 est `3b3dc849e6c2bf41beb98b83787ad89875a3027b2eda4575f00cdde8a7d59c00`. Les données canoniques restent inchangées. La PR demeure ouverte en brouillon.
+
+### Correction du filtre après contrôle authentifié
+
+Le contrôle authentifié a confirmé le chargement du viewer privé, le fond des anomalies et le basculement avant/après à cadrage constant. Il a révélé que le filtre de catégorie se réinitialisait au rafraîchissement de la liste. La catégorie sélectionnée est désormais conservée. Le test vérifie les 746 entrées avant/après de la catégorie des villes, en plus de la conservation de la sélection et du cadrage. Les cinq formats WebKit locaux ont réussi.
+
+Le [run 51202906312](https://github.com/Keryas777/world-conquest/actions/runs/51202906312) a également réussi pour le commit `e64030a990f5033a99a742893ce292fca1eb259c`, sans reconstruction géographique. La correction du filtre fait l’objet d’une nouvelle qualification du viewer.

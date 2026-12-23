@@ -70,7 +70,8 @@ async function run({root=path.resolve('data/generated/global-frontier-preview'),
         assert.match(await page.locator('#mapMode').textContent(),/Anomalies géographiques/);
         await page.locator('#diagnosticDetails > summary').click();
         await page.locator('#phaseCategory').selectOption('city-outside-mask');
-        assert.ok(await page.locator('#phaseAnomaly option').count()>1);
+        assert.equal(await page.locator('#phaseCategory').inputValue(),'city-outside-mask','Category survives refresh');
+        assert.equal(await page.locator('#phaseAnomaly option').count(),747,'Only the 373 before and 373 after city records are listed');
         const beforeAnomaly=await view();
         await page.locator('#phaseAnomaly').selectOption({index:1});
         await waitIdle();
