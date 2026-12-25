@@ -19,3 +19,12 @@ The benchmark reports animation-frame rate, frame intervals, JavaScript render a
 ## Deployment and cost
 
 The existing Worker and Access application are reused. The only allowed identity is configured privately with One-Time PIN. Static asset requests use the existing free configuration. No paid product or subscription is created. Worker requests remain subject to the account's plan and limits. See the technical journal for deployment and verification references.
+
+
+## Phase 1.4 bis — qualification géographique (2026-12-25)
+
+Qualification en lecture seule fondée sur l’artefact existant #16817694122 (SHA-256 `76e9ad1b3d035ac0b56561dd47b7387ab3cf1190922a2ed1edd71fec6bc2e221`). Le candidat conserve 243 territoires et 9 895 cellules; son graphe terrestre strict contient 26 177 frontières linéaires, 322 couples de territoires, 215 composantes et 143 cellules isolées (îles et territoires éloignés inclus). Les 292 contacts tolérés sans ligne exacte ne changent pas la connectivité.
+
+Les résidus mesurés sont 1 570 trous supplémentaires (152,79 m²) et 2 360 micro-chevauchements (156,19 m²). Ils sont documentés et acceptés provisoirement pour l’inspection/prototypage; aucun correctif géométrique mondial n’a été appliqué. Les 373 cas de villes hors masque conservent leurs identifiants, coordonnées, `territoryCode`, `ownerCode` et quotas; la règle d’ancre de jeu intérieure reste à spécifier.
+
+Cette note n’a pas relancé de calcul géographique et ne modifie ni le Worker ni son déploiement. La PR #71 reste en brouillon. CI de référence #51205318394 : succès, étapes géographiques ignorées.
