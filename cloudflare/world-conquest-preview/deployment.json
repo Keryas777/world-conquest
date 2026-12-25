@@ -1,0 +1,25 @@
+{
+  "workerName": "world-conquest-preview",
+  "accountSubdomain": "",
+  "workersDev": true,
+  "previewUrls": false,
+  "customDomains": [],
+  "routes": [],
+  "access": {
+    "scope": "worker",
+    "include": "one confirmed email address",
+    "identityProvider": "Cloudflare One-time PIN",
+    "mustBeVerifiedBeforeAssetsUpload": true
+  },
+  "assets": {
+    "runWorkerFirst": true,
+    "htmlHandling": "auto-trailing-slash",
+    "notFoundHandling": "none",
+    "workerFallback": "worker.js"
+  },
+  "billing": {
+    "staticAssetRequests": "free",
+    "storage": "no additional charge",
+    "databasesOrPaidProducts": []
+  }
+}

@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.IO.Compression;
+using System.Text.Json;
 
 record City(long Id, string Name, string Country, double Lat, double Lon, long Population);
 record CountryConfig(string Code, string Name, int Quota);
@@ -70,6 +71,120 @@ static class Program
         var outDir = Path.Combine("data", "generated", "city-selection");
         Directory.CreateDirectory(outDir);
 
+        if (args.Contains("--douala-serialization-diagnostic-only", StringComparer.OrdinalIgnoreCase))
+        {
+            VoronoiLab.RunSerializationSelfTests();
+            return;
+        }
+
+        if (args.Contains("--global-frontier-self-test", StringComparer.OrdinalIgnoreCase))
+        {
+            GlobalFrontierLab.RunSelfTests();
+            return;
+        }
+
+        if (args.Contains("--global-frontier-only", StringComparer.OrdinalIgnoreCase))
+        {
+            var publishedGraph = Path.Combine("docs", "voronoi-graph.json");
+            var localGraph = Path.Combine(outDir, "voronoi-graph.json");
+            if (!File.Exists(publishedGraph))
+                throw new FileNotFoundException("Global frontier screening requires docs/voronoi-graph.json.", publishedGraph);
+
+            File.Copy(publishedGraph, localGraph, overwrite: true);
+            GlobalFrontierLab.RunSelfTests();
+            await GlobalFrontierLab.GenerateAsync(outDir);
+            return;
+        }
+
+        if (args.Contains("--global-frontier-source-network-only", StringComparer.OrdinalIgnoreCase))
+        {
+            var publishedGraph = Path.Combine("docs", "voronoi-graph.json");
+            var localGraph = Path.Combine(outDir, "voronoi-graph.json");
+            if (!File.Exists(publishedGraph))
+                throw new FileNotFoundException("Source network audit requires docs/voronoi-graph.json.", publishedGraph);
+
+            File.Copy(publishedGraph, localGraph, overwrite: true);
+            GlobalFrontierLab.RunSelfTests();
+            await GlobalFrontierLab.GenerateAsync(outDir, sourceNetworkOnly: true);
+            return;
+        }
+
+        if (args.Contains("--global-frontier-territory-adjacency-delta-only", StringComparer.OrdinalIgnoreCase))
+        {
+            var publishedGraph = Path.Combine("docs", "voronoi-graph.json");
+            var localGraph = Path.Combine(outDir, "voronoi-graph.json");
+            if (!File.Exists(publishedGraph))
+                throw new FileNotFoundException("Territory adjacency delta audit requires docs/voronoi-graph.json.", publishedGraph);
+
+            File.Copy(publishedGraph, localGraph, overwrite: true);
+            GlobalFrontierLab.RunSelfTests();
+            VoronoiLab.RunSerializationSelfTests();
+            await VoronoiLab.RunTerritorySourceProvenanceAuditAsync(
+                outDir, exclusiveOverlayOnly: true, adjacencyDeltaOnly: true);
+            return;
+        }
+
+        if (args.Contains("--world-conquest-phase13-qualification-only", StringComparer.OrdinalIgnoreCase))
+        {
+            var publishedGraph = Path.Combine("docs", "voronoi-graph.json");
+            var localGraph = Path.Combine(outDir, "voronoi-graph.json");
+            if (!File.Exists(publishedGraph))
+                throw new FileNotFoundException("Phase 1.3 qualification requires docs/voronoi-graph.json.", publishedGraph);
+
+            File.Copy(publishedGraph, localGraph, overwrite: true);
+            GlobalFrontierLab.RunSelfTests();
+            VoronoiLab.RunSerializationSelfTests();
+            await VoronoiLab.RunTerritorySourceProvenanceAuditAsync(
+                outDir, phase13Qualification: true);
+
+            var inspectionManifestPath = Path.Combine(outDir, "global-frontier-inspection-manifest.json");
+            var inputManifestPath = Path.Combine(outDir, "global-frontier-phase13-input-manifest.json");
+            var provenancePath = Path.Combine(outDir, "global-frontier-territory-source-provenance.json");
+            if (!File.Exists(inspectionManifestPath) || !File.Exists(inputManifestPath) || !File.Exists(provenancePath))
+                throw new InvalidOperationException("Phase 1.3 qualification ended without all completion manifests.");
+
+            using var inputManifest = JsonDocument.Parse(await File.ReadAllTextAsync(inputManifestPath));
+            var inputRoot = inputManifest.RootElement;
+            if (!inputRoot.TryGetProperty("status", out var inputStatus) || inputStatus.GetString() != "complete" ||
+                !inputRoot.TryGetProperty("stage", out var inputStage) || inputStage.GetString() != "viewer-data-complete")
+                throw new InvalidOperationException("Phase 1.3 input manifest is partial; the qualification cannot be reported as successful.");
+
+            using var provenance = JsonDocument.Parse(await File.ReadAllTextAsync(provenancePath));
+            if (!provenance.RootElement.TryGetProperty("canonicalCandidateNetworkReconstruction", out var candidate) ||
+                !candidate.TryGetProperty("status", out var candidateStatus) || candidateStatus.GetString() != "completed")
+                throw new InvalidOperationException("Method B did not complete its geographic qualification report.");
+            return;
+        }
+
+        if (args.Contains("--global-frontier-territory-exclusivity-experiment-only", StringComparer.OrdinalIgnoreCase))
+        {
+            var publishedGraph = Path.Combine("docs", "voronoi-graph.json");
+            var localGraph = Path.Combine(outDir, "voronoi-graph.json");
+            if (!File.Exists(publishedGraph))
+                throw new FileNotFoundException("Territory exclusivity experiment requires docs/voronoi-graph.json.", publishedGraph);
+
+            File.Copy(publishedGraph, localGraph, overwrite: true);
+            GlobalFrontierLab.RunSelfTests();
+            VoronoiLab.RunSerializationSelfTests();
+            await VoronoiLab.RunTerritorySourceProvenanceAuditAsync(outDir, exclusiveOverlayOnly: true);
+            return;
+        }
+
+        if (args.Contains("--global-frontier-source-network-targeted-only", StringComparer.OrdinalIgnoreCase))
+        {
+            var publishedGraph = Path.Combine("docs", "voronoi-graph.json");
+            var localGraph = Path.Combine(outDir, "voronoi-graph.json");
+            if (!File.Exists(publishedGraph))
+                throw new FileNotFoundException("Targeted source network audit requires docs/voronoi-graph.json.", publishedGraph);
+
+            File.Copy(publishedGraph, localGraph, overwrite: true);
+            GlobalFrontierLab.RunSelfTests();
+            VoronoiLab.RunSerializationSelfTests();
+            await VoronoiLab.RunTerritorySourceProvenanceAuditAsync(outDir);
+            await GlobalFrontierLab.GenerateAsync(outDir, sourceNetworkOnly: true, sourceNetworkTargetedOnly: true);
+            return;
+        }
+
         if (args.Contains("--c4-only", StringComparer.OrdinalIgnoreCase))
         {
             var publishedGraph = Path.Combine("docs", "voronoi-graph.json");
@@ -124,3 +239,4 @@ static class Program
         Console.WriteLine($"Outputs written to {outDir}");
     }
 }
+
