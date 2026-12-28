@@ -571,3 +571,34 @@ Le [run 51202906312](https://github.com/Keryas777/world-conquest/actions/runs/51
 ### Publication finale du filtre
 
 Le [run 51204348611](https://github.com/Keryas777/world-conquest/actions/runs/51204348611) a réussi pour `f8048e2d176824bd260037c73ea45e5215dea9c3`. La reconstruction et la qualification géographique globale ont été ignorées. Le déploiement Cloudflare `79d7ecf7-f6be-425a-aef0-cb66da48975f` sert la version `ef1ab46d-f12b-4ce1-ad93-bb6315afae58` à 100 %. Le contrôle authentifié a confirmé le fond territorial et la conservation du filtre des villes avec 746 entrées avant/après. Le budget reste de 0 €, les aperçus sont désactivés et la politique Access est inchangée.
+
+
+## Phase 1.5 — préparation des arbitrages (28 décembre 2026)
+
+### Statut des décisions
+
+Aucune règle VALIDÉE n’est modifiée. Les sept propositions restent **À DISCUTER** : B comme référence non simplifiée; le graphe terrestre exact à 26 177 arêtes; l’acceptation provisoire des résidus; la séparation éventuelle source/germe/point fonctionnel; Kafia Kingi SD/SS; Dzhankoy XC/UA; Abū Músá IR/AE. Le rapport de décision détaillé a été préparé séparément dans ChatGPT Library sous `WORLD_CONQUEST_PHASE_1_5_DECISION_REPORT.md`.
+
+### Résultats réutilisés, sans recalcul
+
+- B égale topologiquement 243/243 masques corrigés expérimentaux avec aire gagnée/perdue nulle. Le candidat cellule conserve 9 895 IDs sur 9 895 et 243 territoires; 0 cellule vide et 0 géométrie invalide après sérialisation. L’ID 2232593 était invalide dans la source et est valide dans la sortie. Les données publiées n’ont pas changé.
+- Graphe candidat : 26 177 arêtes exactes / 52 354 arcs symétriques; 215 composantes, 143 cellules isolées, toutes classées îles, îlots, archipels ou microterritoires. Aucune cellule continentale isolée inexpliquée n’apparaît dans l’inventaire. Pas de connexion maritime incluse.
+- Des 92 arêtes historiques non retrouvées : 69 associées aux changements expérimentaux de masque/répartition; 22 contacts ponctuels ou très courts; un contact linéaire séparé par la partition des cellules (secteur Bandar-e Lengeh / Abū Músá). 63 paires gardent un chemin alternatif; 29 n’en ont pas et sont les cas à vérifier avant adoption. Les 292 tolérances restent hors du graphe exact : 206 MultiPoint, 54 Point, 32 sans intersection exacte. Les masques ont 322 paires territoriales exactes contre 341 historiques, soit 19 différences (14 sans contact exact de masque de base; cinq paires touchées par les corrections expérimentales AE/IR, AL/RS, GB/IO, GB/SH et NO/SJ).
+- Résidus : 1 570 anneaux supplémentaires, 152,792 m² cumulés, maximum 1,2495 m²; 2 360 micro-chevauchements interterritoriaux, 156,193 m², maximum 0,8993 m². L’origine exacte n’est pas prouvée pour chaque cas. Aucun traitement mondial. Le comportement futur du hit-test/conquête n’a pas été démontré dans un moteur de jeu.
+- 373 villes sont toujours hors du masque attendu; 67 couvertes par un autre masque, 8 à plus de 10 km et deux dans les deux classes. Les six cas éloignés instruits uniquement : La Aguada (80,454 km), Nukunonu (71,961), Neft Daşları (19,297), Kōzushima (18,410), Maniitsoq (12,842) et Sapa (10,009). Aucun germe, owner, code ou quota ne change.
+
+### Recommandations préparatoires
+
+- Garder B comme candidat non simplifié en lecture seule. Pas de référence canonique figée avant arbitrages et vérification fonctionnelle.
+- Ne pas considérer les contacts ponctuels comme connexions terrestres par défaut. Ne pas créer de liaison synthétique. Garder les 29 paires sans autre chemin pour qualification ciblée.
+- Pour un futur hit-test, départage déterministe proposé par profondeur intérieure puis cellId stable; aucune attribution si aucun polygone ne contient le point. Une unité conserve son cellId et suit le graphe.
+- Préférer, comme architecture future, un point fonctionnel intérieur dérivé distinct du germe et de la coordonnée source lorsque la simulation en a besoin. Pas de calcul maintenant.
+- Phase 2 préparée mais non engagée : frontière partagée construite une seule fois; mesures séparées pour terres, côtes/îles, reconstruction cellulaire et LOD graphique; comparaison Référence 40, Référence 85, Angles protégés, Adaptatif sans choix définitif. Pour Godot/C#, protocole ultérieur sur appareil physique, scène statique puis charges dynamiques séparées; 60 FPS cible et 30 FPS minimum restent des objectifs.
+
+### État vérifié
+
+La PR #71 était ouverte, brouillon et non fusionnée à la vérification; branche `work/world-frontier-finalization`, tête vérifiée `bf75e86083f7cb032c221eb940eb8edfa83a2401`. CI viewer-only #51821395141 réussie. Aucun run push pour ce SHA et aucun lancement géographique dans cette phase. Artefact réutilisé #16817694122, 34 868 951 octets; test ZIP réussi; SHA-256 `76e9ad1b3d035ac0b56561dd47b7387ab3cf1190922a2ed1edd71fec6bc2e221`. Le SHA de branche dans le manifeste d’inspection est plus ancien (`d13c3a7bcf67db9adfef5c4bf284e6d26b0f853e`); le graphe extrait correspond bien au SHA source du manifeste.
+
+Cloudflare n’a pas changé : déploiement `79d7ecf7-f6be-425a-aef0-cb66da48975f`, version `ef1ab46d-f12b-4ce1-ad93-bb6315afae58` à 100 %; app Access existante, règle à l’adresse autorisée, IdP `onetimepin`, prévisualisations désactivées. URL inchangée : https://world-conquest-preview.deliriousfan7.workers.dev. Aucun nouvel upload, produit payant, changement d’autre projet, test moteur ou contrôle iPhone physique n’a été réalisé dans cette phase. Aucun frais/produit additionnel n’a été activé; l’état du plan/facturation effective n’est pas exposé à la session API.
+
+Le dépôt de production, la PR et les géométries restent inchangés par cette qualification. Pas de reconstruction, correction de villes, modification de quotas, simplification ou fusion.
