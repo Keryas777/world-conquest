@@ -452,6 +452,7 @@ static partial class GlobalFrontierLab
             }
 
             var clips = new List<CellBuild>(cells.Length);
+            var completedClipCount = 0;
             foreach (var sourceCell in cells.OrderBy(cell => cell.Id))
             {
                 var targetTerritory = build.Territories[sourceCell.Territory];
@@ -497,15 +498,54 @@ static partial class GlobalFrontierLab
                 var lost = Math.Max(0, before - overlapArea);
                 clips.Add(new CellBuild(sourceCell, geometry, before, after, gained, lost,
                     sourceCovered, rebuiltCovered, distanceMeters, fallback, geometryRepaired, geometry.IsValid));
+                completedClipCount++;
+                if (completedClipCount % 250 == 0 || completedClipCount == cells.Length)
+                    Console.WriteLine($"Global reconstruction {method.Key}: clipped {completedClipCount}/{cells.Length} cells; elapsed={methodTimer.Elapsed.TotalMinutes:F1} min.");
             }
+
+            var checkpointFeatures = clips.Select(item => (object)new
+            {
+                type = "Feature",
+                properties = new
+                {
+                    id = item.Cell.Id,
+                    name = item.Cell.Name,
+                    territoryCode = item.Cell.Territory,
+                    ownerCode = item.Cell.Owner,
+                    valid = item.Valid
+                },
+                geometry = GeometryToGeoJsonObject(item.Geometry)
+            }).ToArray();
+            var checkpointPath = Path.Combine(outDir, $"global-frontier-reconstruction-{method.Key}.geojson");
+            var checkpointText = JsonSerializer.Serialize(new
+            {
+                type = "FeatureCollection",
+                name = $"World Conquest reconstructed cells · {method.Key}",
+                metadata = new
+                {
+                    method = method.Key,
+                    label = method.Label,
+                    status = "geometry-built-metrics-pending",
+                    cellCount = clips.Count,
+                    territoryCount = build.Territories.Count,
+                    validCellCount = clips.Count(item => item.Valid),
+                    topologyValidated = false
+                },
+                features = checkpointFeatures
+            });
+            await File.WriteAllTextAsync(checkpointPath, checkpointText);
+            Console.WriteLine($"Global reconstruction {method.Key}: geometry checkpoint saved ({clips.Count:N0} cells, {new FileInfo(checkpointPath).Length:N0} bytes); full quality metrics pending.");
 
             var emptyCells = clips.Count(item => item.Geometry.IsEmpty);
             var invalidCells = clips.Count(item => !item.Valid);
             var cellFallbacks = clips.Count(item => item.LocalFallback);
             var cellGeometryRepairs = clips.Count(item => item.GeometryRepaired);
+            Console.WriteLine($"Global reconstruction {method.Key}: unioning rebuilt cells by territory.");
+            var cellUnionTimer = Stopwatch.StartNew();
             var rebuiltCellUnionByTerritory = clips.GroupBy(item => item.Cell.Territory, StringComparer.Ordinal)
                 .ToDictionary(group => group.Key,
                     group => UnaryUnionOp.Union(group.Select(item => item.Geometry)), StringComparer.Ordinal);
+            Console.WriteLine($"Global reconstruction {method.Key}: per-territory cell unions completed in {cellUnionTimer.Elapsed.TotalMinutes:F1} min.");
             var cellCoverageGaps = new Dictionary<string, double>(StringComparer.Ordinal);
             var cellOverlaps = new Dictionary<string, double>(StringComparer.Ordinal);
             foreach (var territory in territories)
@@ -518,7 +558,10 @@ static partial class GlobalFrontierLab
                 cellOverlaps[territory.Key] = Math.Max(0, sum - SphericalAreaKm2(cellUnion));
             }
 
+            Console.WriteLine($"Global reconstruction {method.Key}: unioning rebuilt world cells.");
+            var worldCellUnionTimer = Stopwatch.StartNew();
             var rebuiltWorld = UnaryUnionOp.Union(rebuiltCellUnionByTerritory.Values);
+            Console.WriteLine($"Global reconstruction {method.Key}: world cell union completed in {worldCellUnionTimer.Elapsed.TotalMinutes:F1} min.");
             var landOverlapArea = SphericalAreaKm2(SafeIntersection(rebuiltWorld, land));
             var worldGained = Math.Max(0, SphericalAreaKm2(rebuiltWorld) - landOverlapArea);
             var worldLost = Math.Max(0, SphericalAreaKm2(land) - landOverlapArea);
@@ -526,7 +569,10 @@ static partial class GlobalFrontierLab
             var rebuiltCellOverlapArea = Math.Max(0, rebuiltCellAreaSum - SphericalAreaKm2(rebuiltWorld));
             var sourceCellOverlapArea = Math.Max(0, sourceCellAreaSum - sourceCellUnionArea);
             var sourceCellAdjacencies = edges.Select(edge => CellPairKey(edge.A, edge.B)).ToHashSet(StringComparer.Ordinal);
+            Console.WriteLine($"Global reconstruction {method.Key}: measuring rebuilt cell adjacencies.");
+            var cellAdjacencyTimer = Stopwatch.StartNew();
             var rebuiltAdjacencies = BuildCellAdjacencies(clips);
+            Console.WriteLine($"Global reconstruction {method.Key}: cell adjacency audit completed in {cellAdjacencyTimer.Elapsed.TotalMinutes:F1} min.");
             var lostCellAdjacencies = sourceCellAdjacencies.Except(rebuiltAdjacencies).OrderBy(key => key, StringComparer.Ordinal).ToArray();
             var createdCellAdjacencies = rebuiltAdjacencies.Except(sourceCellAdjacencies).OrderBy(key => key, StringComparer.Ordinal).ToArray();
             var rebuiltTerritoryAdjacencies = GetTerritoryAdjacencies(build.Territories)
@@ -2751,8 +2797,11 @@ static partial class GlobalFrontierLab
         for (var i = 0; i < cells.Count; i++) index.Insert(cells[i].Geometry.EnvelopeInternal, i);
         index.Build();
         var output = new HashSet<string>(StringComparer.Ordinal);
+        var adjacencyTimer = Stopwatch.StartNew();
         for (var i = 0; i < cells.Count; i++)
         {
+            if (i > 0 && i % 1000 == 0)
+                Console.WriteLine($"Cell adjacency audit: indexed cell {i}/{cells.Count}, pairs={output.Count}, elapsed={adjacencyTimer.Elapsed.TotalMinutes:F1} min.");
             var envelope = new Envelope(cells[i].Geometry.EnvelopeInternal);
             envelope.ExpandBy(2e-5);
             foreach (var j in index.Query(envelope))
@@ -2762,6 +2811,7 @@ static partial class GlobalFrontierLab
                     output.Add(CellPairKey(cells[i].Cell.Id, cells[j].Cell.Id));
             }
         }
+        Console.WriteLine($"Cell adjacency audit: complete, pairs={output.Count}, elapsed={adjacencyTimer.Elapsed.TotalMinutes:F1} min.");
         return output;
     }
 
