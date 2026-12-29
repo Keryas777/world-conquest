@@ -238,7 +238,7 @@ static partial class GlobalFrontierLab
         Console.WriteLine($"Phase 2.1 validated assignments: {assignmentResults.Count} cells; " +
             $"effective territory-count changes={changedTerritoryCounts.Length}; political edge changes={changedPoliticalEdges.Length}; " +
             $"cell IDs/coordinates/geometries preserved={idsPreserved}/{coordinatesPreserved}/{geometryPreserved}.");
-        Console.WriteLine("Phase 2.1 reconstruction input: Reconstruction B + D-05/D-06/D-07 candidate; 9,895 cells and 26,177 exact positive-linear edges. The four global simplification methods will be rebuilt from this candidate.");
+        Console.WriteLine("Phase 2.1 reconstruction input: Reconstruction B + D-05/D-06/D-07 candidate; 9,895 cells and 26,177 exact positive-linear edges. The four global simplification methods will be rebuilt from this candidate; execution scope is global reconstruction.");
         await GenerateAsync(outDir);
     }
 
