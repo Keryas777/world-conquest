@@ -21,7 +21,13 @@ const assetNames = [
 const optionalAssetNames = [
   'global-frontier-phase21-candidate-voronoi-graph.json',
   'global-frontier-phase21-decision-audit.json',
-  'global-frontier-phase21-contact-qualification.json'
+  'global-frontier-phase21-contact-qualification.json',
+  'global-frontier-results.json',
+  'global-frontier-reconstruction-summary.json',
+  'global-frontier-reconstruction-ref40.geojson',
+  'global-frontier-reconstruction-ref85.geojson',
+  'global-frontier-reconstruction-protected.geojson',
+  'global-frontier-reconstruction-adaptive.geojson'
 ];
 const sha256 = value => crypto.createHash('sha256').update(value).digest('hex');
 const gitBlobSha1 = value => crypto.createHash('sha1')
