@@ -602,3 +602,30 @@ La PR #71 était ouverte, brouillon et non fusionnée à la vérification; branc
 Cloudflare n’a pas changé : déploiement `79d7ecf7-f6be-425a-aef0-cb66da48975f`, version `ef1ab46d-f12b-4ce1-ad93-bb6315afae58` à 100 %; app Access existante, règle à l’adresse autorisée, IdP `onetimepin`, prévisualisations désactivées. URL inchangée : https://world-conquest-preview.deliriousfan7.workers.dev. Aucun nouvel upload, produit payant, changement d’autre projet, test moteur ou contrôle iPhone physique n’a été réalisé dans cette phase. Aucun frais/produit additionnel n’a été activé; l’état du plan/facturation effective n’est pas exposé à la session API.
 
 Le dépôt de production, la PR et les géométries restent inchangés par cette qualification. Pas de reconstruction, correction de villes, modification de quotas, simplification ou fusion.
+
+
+## Phase 2.1 — décisions du propriétaire du 29 décembre 2026
+
+Le présent addendum remplace les statuts de décision de la section Phase 1.5 ci-dessus; il conserve ses mesures et son historique. Il ne valide ni une géométrie de production ni un algorithme définitif de simplification.
+
+| Décision | Statut | Portée |
+|---|---|---|
+| D-01 — Reconstruction B | **VALIDÉE comme référence de développement non simplifiée** | Candidat de travail exploitable. Les géométries restent expérimentales et remplaçables. |
+| D-02 — Graphe terrestre à 26 177 arêtes exactes | **VALIDÉ sous réserve** | Les 22 contacts ponctuels ou très courts restent à qualifier individuellement. Les 292 contacts uniquement tolérés restent exclus; les connexions historiques non terrestres ne sont pas réintroduites. |
+| D-03 — Résidus numériques | **VALIDÉS comme résidus acceptés** | 1 570 trous supplémentaires, 152,792 m² cumulés, maximum 1,2495 m²; 2 360 micro-chevauchements, 156,193 m² cumulés, maximum 0,8993 m². Aucune correction mondiale n’est justifiée uniquement pour annuler ces compteurs. |
+| D-04 — Position des villes | **À DISCUTER** | Les coordonnées sources et les germes restent inchangés pendant les essais. Aucun point fonctionnel distinct ni correction de germe n’est adopté. |
+| D-05 — Kafia Kingi | **VALIDÉE** | `territoryCode = SD`; `ownerCode = SS`. Convention propre à World Conquest. |
+| D-06 — Dzhankoy | **VALIDÉE** | `territoryCode = XC`; `ownerCode = UA`. Convention propre à World Conquest. |
+| D-07 — Abū Músá | **VALIDÉE** | `territoryCode = IR`; `ownerCode = AE`. Convention propre à World Conquest. |
+
+D-05 à D-07 décrivent des conventions de données et de gameplay propres au jeu. Elles ne reconnaissent pas une souveraineté réelle et ne fixent pas une règle universelle pour d’autres territoires contestés. Leur application ne change pas la formule des quotas et ne déclenche pas une nouvelle sélection de villes. Les variations d’effectifs effectifs par territoire doivent être mesurées à partir des identifiants de cellules conservés.
+
+### Écart historique de comptage
+
+L’écart entre les instantanés à 9 894 et 9 895 cellules provient de la sélection vivante de GeoNames et de l’évolution du quota théorique de l’Arabie saoudite entre les instantanés du 5 et du 14 septembre : 105 puis 106 villes. La cellule supplémentaire est Al-Juwain, GeoNames 13157454 (17,53756° N, 42,85038° E; population 3 500). L’ancien instantané n’ayant pas été conservé, cette explication s’appuie sur les historiques et exports documentés. Le nombre de cellules n’est pas une constante immuable du game design.
+
+### Démarrage expérimental de la simplification
+
+La simplification mondiale est autorisée à titre expérimental à partir de B. Les quatre variantes à comparer restent Référence 40, Référence 85, Angles protégés et Adaptatif; Adaptatif est prioritaire pour l’expérimentation, sans être adopté comme méthode définitive. Les essais doivent reconstruire les surfaces territoriales et les cellules, comparer les adjacences et rapporter séparément les coûts géométriques, visuels et de rendu. La géométrie de référence, la géométrie simplifiée, le graphe logique et les propriétaires dynamiques restent des couches distinctes.
+
+Les décisions D-01, D-02, D-03, D-05, D-06 et D-07 ne sont plus « À DISCUTER ». D-02 demeure conditionnelle aux contacts courts; D-04 demeure ouverte. Toute adoption en production, fusion de la PR #71, changement de règle de gameplay ou dépense exige toujours une décision séparée.

@@ -66,7 +66,7 @@ jobs:
               c4_only=true
             elif [[ -n "$changed" ]] && ! echo "$changed" | grep -Ev '^(tools/CitySelection/(AdaptiveHybridFrontierLab|HybridFrontierLab)\.cs|docs/hybrid-frontier-lab\.html|\.github/workflows/city-selection-lab\.yml)$' >/dev/null; then
               frontier_only=true
-            elif [[ -n "$changed" ]] && ! echo "$changed" | grep -Ev '^(tools/CitySelection/(GlobalFrontierLab|GlobalFrontierReconstruction|VoronoiLab|VoronoiLab\.Phase13|Program)\.cs|tools/CitySelection/(global-frontier-mobile\.test|package-global-frontier-standalone|package-global-frontier-cloudflare)\.cjs|docs/global-frontier-lab\.html|docs/global-frontier-audit\.md|cloudflare/world-conquest-preview/.*|\.github/workflows/city-selection-lab\.yml)$' >/dev/null; then
+            elif [[ -n "$changed" ]] && ! echo "$changed" | grep -Ev '^(tools/CitySelection/(GlobalFrontierLab|GlobalFrontierPhase21|GlobalFrontierReconstruction|VoronoiLab|VoronoiLab\.Phase13|Program)\.cs|tools/CitySelection/(global-frontier-mobile\.test|package-global-frontier-standalone|package-global-frontier-cloudflare)\.cjs|docs/global-frontier-lab\.html|docs/global-frontier-audit\.md|cloudflare/world-conquest-preview/.*|\.github/workflows/city-selection-lab\.yml)$' >/dev/null; then
               global_only=true
             fi
             if [[ -n "$changed" ]] && ! echo "$changed" | grep -Ev '^(tools/CitySelection/(GlobalFrontierLab|GlobalFrontierReconstruction|VoronoiLab|VoronoiLab\.Phase13|Program)\.cs|\.github/workflows/city-selection-lab\.yml|docs/global-frontier-audit\.md)$' >/dev/null; then
@@ -102,7 +102,7 @@ jobs:
           echo "Frontier-only mode: $frontier_only"
           echo "Viewer-only mode: $viewer_only"
       - name: Find prior successful Phase 1.3 artifact
-        if: github.event_name == 'pull_request' && steps.scope.outputs.viewer_only == 'true'
+        if: github.event_name == 'pull_request' && (steps.scope.outputs.viewer_only == 'true' || (steps.scope.outputs.global_only == 'true' && steps.scope.outputs.source_network_only != 'true' && steps.scope.outputs.phase13_qualification_only != 'true'))
         id: prior_preview
         env:
           GH_TOKEN: ${{ github.token }}
@@ -191,7 +191,7 @@ jobs:
         run: dotnet run --project tools/CitySelection/CitySelection.csproj --configuration Release -- --frontier-only
       - name: Run global frontier screening and reconstruction
         if: steps.scope.outputs.global_only == 'true' && steps.scope.outputs.viewer_only != 'true' && steps.scope.outputs.source_network_only != 'true' && steps.scope.outputs.phase13_qualification_only != 'true'
-        run: dotnet run --project tools/CitySelection/CitySelection.csproj --configuration Release -- --global-frontier-only
+        run: dotnet run --project tools/CitySelection/CitySelection.csproj --configuration Release -- --global-frontier-phase21-only
       - name: Run Phase 1.3 geographic qualification
         if: steps.scope.outputs.global_only == 'true' && steps.scope.outputs.phase13_qualification_only == 'true'
         timeout-minutes: 25
@@ -235,6 +235,9 @@ jobs:
           mkdir -p data/generated/global-frontier-preview
           cp docs/global-frontier-lab.html data/generated/global-frontier-preview/index.html
           cp docs/voronoi-graph.json data/generated/global-frontier-preview/voronoi-graph.json
+          test -f data/generated/city-selection/global-frontier-phase21-candidate-voronoi-graph.json && cp data/generated/city-selection/global-frontier-phase21-candidate-voronoi-graph.json data/generated/global-frontier-preview/global-frontier-phase21-candidate-voronoi-graph.json || true
+          test -f data/generated/city-selection/global-frontier-phase21-decision-audit.json && cp data/generated/city-selection/global-frontier-phase21-decision-audit.json data/generated/global-frontier-preview/global-frontier-phase21-decision-audit.json || true
+          test -f data/generated/city-selection/global-frontier-phase21-contact-qualification.json && cp data/generated/city-selection/global-frontier-phase21-contact-qualification.json data/generated/global-frontier-preview/global-frontier-phase21-contact-qualification.json || true
           test -f data/generated/city-selection/global-frontier-results.json && cp data/generated/city-selection/global-frontier-results.json data/generated/global-frontier-preview/global-frontier-results.json || true
           test -f data/generated/city-selection/global-frontier-reconstruction-summary.json && cp data/generated/city-selection/global-frontier-reconstruction-summary.json data/generated/global-frontier-preview/global-frontier-reconstruction-summary.json || true
           test -f data/generated/city-selection/global-frontier-source-network-audit.json && cp data/generated/city-selection/global-frontier-source-network-audit.json data/generated/global-frontier-preview/global-frontier-source-network-audit.json || true
@@ -255,7 +258,9 @@ jobs:
             node tools/CitySelection/package-global-frontier-standalone.cjs data/generated/global-frontier-preview
             node tools/CitySelection/package-global-frontier-cloudflare.cjs data/generated/global-frontier-preview data/generated/global-frontier-preview-cloudflare
           fi
-          if [[ -f data/generated/global-frontier-preview/global-frontier-inspection-manifest.json ]]; then
+          if [[ -f data/generated/global-frontier-preview/global-frontier-phase21-decision-audit.json ]]; then
+            echo "artifact_name=global-frontier-phase21-experimental" >> "$GITHUB_OUTPUT"
+          elif [[ -f data/generated/global-frontier-preview/global-frontier-inspection-manifest.json ]]; then
             echo "artifact_name=global-frontier-phase13-complete" >> "$GITHUB_OUTPUT"
           elif [[ "${{ steps.scope.outputs.phase13_qualification_only }}" == "true" ]]; then
             echo "artifact_name=global-frontier-phase13-partial" >> "$GITHUB_OUTPUT"
@@ -269,7 +274,7 @@ jobs:
           /tmp/wc-playwright/node_modules/.bin/playwright install --with-deps webkit
           NODE_PATH=/tmp/wc-playwright/node_modules node tools/CitySelection/global-frontier-mobile.test.cjs
       - name: Upload compressed Cloudflare preview package
-        if: success() && github.event_name == 'pull_request' && steps.scope.outputs.viewer_only == 'true' && hashFiles('data/generated/global-frontier-preview/global-frontier-inspection-manifest.json') != ''
+        if: success() && github.event_name == 'pull_request' && steps.scope.outputs.global_only == 'true' && hashFiles('data/generated/global-frontier-preview/global-frontier-inspection-manifest.json') != ''
         uses: actions/upload-artifact@v4
         with:
           name: global-frontier-preview-cloudflare

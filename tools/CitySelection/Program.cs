@@ -83,6 +83,29 @@ static class Program
             return;
         }
 
+        if (args.Contains("--global-frontier-phase21-only", StringComparer.OrdinalIgnoreCase))
+        {
+            var qualifiedBGraph = Path.Combine("data", "generated", "global-frontier-preview",
+                "global-frontier-experimental-voronoi-graph.json");
+            var localGraph = Path.Combine(outDir, "voronoi-graph.json");
+            if (!File.Exists(qualifiedBGraph))
+                throw new FileNotFoundException(
+                    "Phase 2.1 requires the reusable qualified Reconstruction B graph from the Phase 1.3 artifact.",
+                    qualifiedBGraph);
+
+            using (var graphDocument = JsonDocument.Parse(await File.ReadAllTextAsync(qualifiedBGraph)))
+            {
+                if (!graphDocument.RootElement.TryGetProperty("cells", out var graphCells) ||
+                    graphCells.ValueKind != JsonValueKind.Array || graphCells.GetArrayLength() != 9_895)
+                    throw new InvalidOperationException("Phase 2.1 input is not the qualified 9,895-cell Reconstruction B candidate.");
+            }
+
+            File.Copy(qualifiedBGraph, localGraph, overwrite: true);
+            GlobalFrontierLab.RunSelfTests();
+            await GlobalFrontierLab.GeneratePhase21Async(outDir);
+            return;
+        }
+
         if (args.Contains("--global-frontier-only", StringComparer.OrdinalIgnoreCase))
         {
             var publishedGraph = Path.Combine("docs", "voronoi-graph.json");

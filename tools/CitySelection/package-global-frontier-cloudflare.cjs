@@ -18,6 +18,11 @@ const assetNames = [
   'global-frontier-city-mask-inventory-before.json',
   'global-frontier-city-mask-inventory.json'
 ];
+const optionalAssetNames = [
+  'global-frontier-phase21-candidate-voronoi-graph.json',
+  'global-frontier-phase21-decision-audit.json',
+  'global-frontier-phase21-contact-qualification.json'
+];
 const sha256 = value => crypto.createHash('sha256').update(value).digest('hex');
 const gitBlobSha1 = value => crypto.createHash('sha1')
   .update(Buffer.concat([Buffer.from('blob ' + value.length + '\0'), value])).digest('hex');
@@ -63,7 +68,11 @@ function main() {
   fs.mkdirSync(output, { recursive: true });
   fs.writeFileSync(path.join(output, 'index.html'), html);
   const assets = [];
-  for (const name of assetNames) {
+  const includedAssetNames = [
+    ...assetNames,
+    ...optionalAssetNames.filter(name => fs.existsSync(path.join(root, name)))
+  ];
+  for (const name of includedAssetNames) {
     const original = read(name);
     const compressed = zlib.gzipSync(original, { level: 9, mtime: 0 });
     if (compressed.length > 25 * 1024 * 1024)

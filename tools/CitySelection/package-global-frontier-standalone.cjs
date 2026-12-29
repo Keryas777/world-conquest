@@ -18,6 +18,11 @@ const assetNames = [
   'global-frontier-city-mask-inventory-before.json',
   'global-frontier-city-mask-inventory.json'
 ];
+const optionalAssetNames = [
+  'global-frontier-phase21-candidate-voronoi-graph.json',
+  'global-frontier-phase21-decision-audit.json',
+  'global-frontier-phase21-contact-qualification.json'
+];
 
 function readJson(name) {
   const file = path.join(root, name);
@@ -27,7 +32,10 @@ function readJson(name) {
 
 async function main() {
   const html = fs.readFileSync(htmlPath, 'utf8');
-  const payload = Object.fromEntries(assetNames.map(name => [name, readJson(name)]));
+  const payload = Object.fromEntries([
+    ...assetNames,
+    ...optionalAssetNames.filter(name => fs.existsSync(path.join(root, name)))
+  ].map(name => [name, readJson(name)]));
   const manifest = payload['global-frontier-inspection-manifest.json'];
   const inputManifest = payload['global-frontier-phase13-input-manifest.json'];
   const inputManifestBytes = fs.readFileSync(path.join(root, 'global-frontier-phase13-input-manifest.json'));

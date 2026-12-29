@@ -108,6 +108,10 @@ body.map-only .controls{top:calc(8px + env(safe-area-inset-top))}
     <p id="legacyAvailability" class="warning">Données de comparaison historiques indisponibles dans cet artefact.</p>
     <div class="toolbar">
       <button id="world" type="button">Monde</button>
+      <select id="sourceGraphChoice" aria-label="Graphe cellulaire à afficher">
+        <option value="phase21">Reconstruction B + décisions validées</option>
+        <option value="historical">Graphe historique</option>
+      </select>
       <select id="pair" aria-label="Frontière à examiner"></select>
       <select id="anomaly" aria-label="Accès direct aux anomalies"><option value="">Anomalies de la campagne</option></select>
       <button id="reconstruct" type="button">Cellules Adaptatif</button>
@@ -115,6 +119,7 @@ body.map-only .controls{top:calc(8px + env(safe-area-inset-top))}
       <button id="ref85" type="button">85 · 0,085°</button><button id="protected" type="button">Angles protégés</button>
       <button id="adaptive" type="button">Adaptatif</button>
     </div>
+    <div id="phase21Info" class="phase-meta">Chargement du candidat de développement et des décisions validées.</div>
     <div id="details" class="phase-result"></div>
   </details>
   <details id="performanceDetails"><summary>Performances graphiques</summary>
@@ -136,7 +141,8 @@ body.map-only .controls{top:calc(8px + env(safe-area-inset-top))}
   const status=document.getElementById('status'),pairSelect=document.getElementById('pair');
   const anomalySelect=document.getElementById('anomaly'),details=document.getElementById('details');
   const fallback=document.getElementById('fallback'),methodIds=['original','ref40','ref85','protected','adaptive'];
-  let graph,results,reconstructionSummary,pairIndex=0,method='original',scope='world',cellMode='source';
+  const sourceGraphChoice=document.getElementById('sourceGraphChoice'),phase21Info=document.getElementById('phase21Info');
+  let graph,historicalGraph,phase21Graph,phase21DecisionAudit,results,reconstructionSummary,pairIndex=0,method='original',scope='world',cellMode='source';
   let view={x:-180,y:-90,w:360,h:180},fitView={...view},dpr=1,cells=[],cellsByTerritory=new Map();
   let reconstructedCells=[],reconstructedByTerritory=new Map(),reconstructionMetadata=null;
   let phase13Mode=true,legacyView=false,phase13Loading=null,phase13Territories=null,phase13Topology=null,phase13Diagnostics=null,phase13Manifest=null,phase13InventoryBefore=null,phase13InventoryAfter=null,phase13ExperimentalGraph=null,phaseSelectedCity=null,phaseSelectedFeature=null,phaseVisibleAnomalies=[];
@@ -270,8 +276,8 @@ body.map-only .controls{top:calc(8px + env(safe-area-inset-top))}
   function getIndex(key){
     if(indexCache.has(key))return indexCache.get(key).ready?indexCache.get(key):null;
     if(key==='cells'&&!phase13ExperimentalGraph){
-      if(!experimentalLoading)experimentalLoading=fetchData('global-frontier-experimental-voronoi-graph.json')
-        .then(r=>{if(!r.ok)throw Error('Cellules C# indisponibles');return r.json()})
+      if(!experimentalLoading)experimentalLoading=fetchData('global-frontier-phase21-candidate-voronoi-graph.json')
+        .then(r=>r.ok?r.json():fetchData('global-frontier-experimental-voronoi-graph.json').then(fallback=>{if(!fallback.ok)throw Error('Cellules C# indisponibles');return fallback.json()}))
         .then(data=>{phase13ExperimentalGraph=data;canvas.dataset.phaseCellCount=String(data.cells?.length||0);draw()})
         .catch(error=>{phaseLayerState.cells=false;syncLayers();updateMode();document.getElementById('phase13Result').textContent=error.message;draw()})
         .finally(()=>{experimentalLoading=null});
@@ -580,6 +586,15 @@ body.map-only .controls{top:calc(8px + env(safe-area-inset-top))}
   pairSelect.addEventListener('change',()=>{pairIndex=Number(pairSelect.value);scope='pair';document.getElementById('world').classList.remove('active');anomalySelect.value='';fitPair()});
   anomalySelect.addEventListener('change',()=>{const item=reconstructionSummary?.source?.missingDirectCellBoundaryEdges?.[Number(anomalySelect.value)];if(!item)return;const key=[item.territoryA,item.territoryB].sort().join('-'),index=results.pairs.findIndex(pair=>pair.key===key);if(index>=0){pairIndex=index;pairSelect.value=String(index);scope='pair';document.getElementById('world').classList.remove('active');fitPair()}else{scope='world';draw();details.innerHTML=`<strong class="pair">Anomalie ${item.cellA}–${item.cellB} · ${key}</strong><br><span class="measure">${item.classification} · écart minimal ${num(item.nearestBoundaryDistanceMeters,2)} m · propriétaires ${item.ownerA}/${item.ownerB}</span>`}});
   document.getElementById('world').onclick=()=>{legacyView=false;applyPreset('original');scope='world';view={...fitView};document.getElementById('world').classList.add('active');draw()};
+  sourceGraphChoice.addEventListener('change',()=>{
+    const usePhase21=sourceGraphChoice.value==='phase21'&&!!phase21Graph;
+    graph=usePhase21?phase21Graph:historicalGraph;cells=graph?.cells||[];cellsByTerritory=loadCellsByTerritory(cells);
+    if(!usePhase21){method='original';cellMode='source';document.getElementById('reconstruct').setAttribute('aria-pressed','false')}
+    for(const id of methodIds)document.getElementById(id).classList.toggle('active',id===method);
+    for(const id of ['ref40','ref85','protected','adaptive','reconstruct'])document.getElementById(id).disabled=!usePhase21||!results;
+    document.getElementById('pair').disabled=!usePhase21||!results;document.getElementById('anomaly').disabled=!usePhase21||!results;
+    legacyView=true;phase13Mode=false;updatePairOptions();updateDetails(null);draw()
+  });
   for(const id of methodIds)document.getElementById(id).addEventListener('click',()=>setMethod(id));
   document.getElementById('reconstruct').onclick=()=>{legacyView=true;cellMode='reconstructed';method=method==='original'?'adaptive':method;for(const id of methodIds)document.getElementById(id).classList.toggle('active',id===method);document.getElementById('reconstruct').setAttribute('aria-pressed','true');loadReconstruction(method)};
   document.getElementById('plus').onclick=()=>zoom(1.5);document.getElementById('minus').onclick=()=>zoom(1/1.5);document.getElementById('fit').onclick=()=>{view={...fitView};draw()};
@@ -590,8 +605,26 @@ body.map-only .controls{top:calc(8px + env(safe-area-inset-top))}
   function endPointer(event){pointers.delete(event.pointerId);if(pointers.size<2){lastDistance=0;lastCenter=null}}
   canvas.addEventListener('pointerup',endPointer);canvas.addEventListener('pointercancel',endPointer);canvas.addEventListener('wheel',event=>{event.preventDefault();zoom(event.deltaY<0?1.15:1/1.15,event.offsetX,event.offsetY)},{passive:false});
   function populateAnomalies(){const rows=reconstructionSummary?.source?.missingDirectCellBoundaryEdges||[];for(let i=0;i<rows.length;i++){const row=rows[i],option=document.createElement('option');option.value=String(i);option.textContent=`${row.territoryA}–${row.territoryB} · ${row.classification} · ${num(row.nearestBoundaryDistanceMeters,1)} m`;anomalySelect.appendChild(option)}}
-  Promise.all([fetchData('voronoi-graph.json').then(response=>{if(!response.ok)throw Error('graph');return response.json()}),fetchData('global-frontier-results.json').then(response=>response.ok?response.json():null),fetchData('global-frontier-reconstruction-summary.json').then(response=>response.ok?response.json():null)]).then(([g,r,s])=>{
-    graph=g;document.getElementById('legacyAvailability').classList.toggle('hidden',!!r);results=r||{source:{cellCount:(g.cells||[]).length,territoryCount:new Set((g.cells||[]).map(cell=>cell.territoryCode)).size},pairs:[],methods:{}};reconstructionSummary=s;cells=g.cells||[];cellsByTerritory=loadCellsByTerritory(cells);updatePairOptions();populateAnomalies();fitView={x:-180,y:-90,w:360,h:180};view={...fitView};status.textContent=`${cells.length.toLocaleString('fr-FR')} cellules source · ${results.source.territoryCount} territoires · ${results.pairs.length} frontières candidates`;for(const selector of ['#pair','#anomaly','#reconstruct','#original','#ref40','#ref85','#protected','#adaptive'])document.querySelector(selector).disabled=!r;resize();draw()
+  Promise.all([
+    fetchData('voronoi-graph.json').then(response=>{if(!response.ok)throw Error('graph');return response.json()}),
+    fetchData('global-frontier-phase21-candidate-voronoi-graph.json').then(response=>response.ok?response.json():null),
+    fetchData('global-frontier-phase21-decision-audit.json').then(response=>response.ok?response.json():null),
+    fetchData('global-frontier-results.json').then(response=>response.ok?response.json():null),
+    fetchData('global-frontier-reconstruction-summary.json').then(response=>response.ok?response.json():null)
+  ]).then(([historical,candidate,audit,r,s])=>{
+    historicalGraph=historical;phase21Graph=candidate;phase21DecisionAudit=audit;graph=candidate||historical;
+    sourceGraphChoice.value=candidate?'phase21':'historical';
+    sourceGraphChoice.querySelector('option[value="phase21"]').disabled=!candidate;
+    phase21Info.textContent=candidate
+      ? 'Candidat B + décisions D-05 à D-07 · '+(audit?.candidate?.cellCount??candidate.cells?.length??0)+' cellules · '+(audit?.candidate?.edgeCount??candidate.edges?.length??'—')+' arêtes exactes · quotas non recalculés.'
+      : 'Artefact Phase 2.1 absent : affichage du graphe historique.';
+    document.getElementById('legacyAvailability').classList.toggle('hidden',!!r);
+    results=r||{source:{cellCount:(graph.cells||[]).length,territoryCount:new Set((graph.cells||[]).map(cell=>cell.territoryCode)).size},pairs:[],methods:{}};
+    reconstructionSummary=s;cells=graph.cells||[];cellsByTerritory=loadCellsByTerritory(cells);updatePairOptions();populateAnomalies();fitView={x:-180,y:-90,w:360,h:180};view={...fitView};
+    status.textContent=cells.length.toLocaleString('fr-FR')+' cellules source · '+results.source.territoryCount+' territoires · '+results.pairs.length+' frontières candidates';
+    for(const selector of ['#pair','#anomaly','#reconstruct','#original','#ref40','#ref85','#protected','#adaptive'])document.querySelector(selector).disabled=!r;
+    if(!candidate)for(const id of ['ref40','ref85','protected','adaptive','reconstruct'])document.getElementById(id).disabled=true;
+    resize();draw()
   }).catch(()=>{fallback.classList.remove('hidden');status.textContent='Données de comparaison indisponibles'});
   new ResizeObserver(resize).observe(canvas);
 })();
