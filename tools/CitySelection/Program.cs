@@ -195,12 +195,19 @@ static class Program
 
         if (args.Contains("--global-frontier-source-network-targeted-only", StringComparer.OrdinalIgnoreCase))
         {
-            var publishedGraph = Path.Combine("docs", "voronoi-graph.json");
+            var qualifiedBGraph = Path.Combine("data", "generated", "global-frontier-preview",
+                "global-frontier-experimental-voronoi-graph.json");
+            var inputGraph = File.Exists(qualifiedBGraph)
+                ? qualifiedBGraph
+                : Path.Combine("docs", "voronoi-graph.json");
             var localGraph = Path.Combine(outDir, "voronoi-graph.json");
-            if (!File.Exists(publishedGraph))
-                throw new FileNotFoundException("Targeted source network audit requires docs/voronoi-graph.json.", publishedGraph);
+            if (!File.Exists(inputGraph))
+                throw new FileNotFoundException("Targeted source network audit requires Reconstruction B or docs/voronoi-graph.json.", inputGraph);
 
-            File.Copy(publishedGraph, localGraph, overwrite: true);
+            File.Copy(inputGraph, localGraph, overwrite: true);
+            Console.WriteLine(File.Exists(qualifiedBGraph)
+                ? "Targeted source network audit input: qualified Reconstruction B artifact."
+                : "Targeted source network audit input: published historical repository graph.");
             GlobalFrontierLab.RunSelfTests();
             VoronoiLab.RunSerializationSelfTests();
             await VoronoiLab.RunTerritorySourceProvenanceAuditAsync(outDir);

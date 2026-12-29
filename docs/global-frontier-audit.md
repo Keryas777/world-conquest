@@ -691,3 +691,14 @@ Le bilan de position des germes indique 371 cellules dont le germe est hors de s
 Le commit `5f4e31f9b462658deb42e802070a725209df0330` a exécuté le rapport réutilisé [52533013375](https://github.com/Keryas777/world-conquest/actions/runs/52533013375) avec succès : Build réussi; reconstruction mondiale, Playwright et upload ignorés. Il a servi uniquement à extraire les résultats ci-dessus.
 
 Une qualification ciblée du réseau source est lancée sur les échantillons déjà définis (Europe occidentale, Balkans/Europe centrale, Afrique centrale et orientale, Amérique du Sud, puis France, Allemagne, Pays-Bas, Tchad et Rwanda isolés). Elle compare le réseau partagé/côte actuel à la noding et polygonisation des contours sources complets, avec diagnostic d’intersections et de surfaces. Elle doit préciser si les 56 absences proviennent de contours manquants, de recouvrements, d’îles ou de l’attribution des faces. Ce travail est ciblé sur la réparation du protocole et ne qualifie pas encore de méthode simplifiée.
+
+
+### Phase 2.1 — qualification du réseau source sur échantillons, 29 décembre 2026
+
+Le run GitHub Actions #52535495487 (commit `d60d1f8496629615f247b9b3d1eb510bef49d976`) a terminé avec succès l’audit ciblé du réseau source. Ce premier essai chargeait `docs/voronoi-graph.json`, c’est-à-dire le graphe historique du dépôt, et non Reconstruction B; ses résultats servent uniquement à isoler le défaut de polygonisation et ne qualifient pas B.
+
+Sur l’Europe occidentale, les Balkans/Europe centrale, l’Afrique centrale/orientale et l’Amérique du Sud, le réseau partagé actuel reconstruit respectivement 5/9, 3/14, 7/13 et 4/6 territoires. Il laisse 4, 11, 6 et 2 territoires manquants et change respectivement 13, 28, 24 et 9 adjacences. Les nombres de dangles sont 114, 196, 227 et 176. Une déduplication explicite ou `UnaryUnion` du même réseau ne résout pas ces échecs.
+
+La variante construite depuis les contours territoriaux complets et noded/dissous par `UnaryUnion` reconstruit 9/9, 14/14, 13/13 et 6/6 territoires; zéro territoire invalide ou manquant, zéro dangle, zéro cut edge et zéro adjacence modifiée dans ces quatre échantillons. Les cas isolés France, Allemagne, Pays-Bas, Tchad et Rwanda se reconstruisent déjà sans écart avec les deux réseaux.
+
+Le contrôle mondial de ce run historique a recensé 296 paires de masques territoriaux qui se recouvrent; l’union des cellules source n’a pas abouti. Ces chiffres appartiennent au graphe historique, pas à B. Prochaine vérification : réexécuter le même échantillonnage sur l’artefact qualifié de Reconstruction B avant tout changement mondial de la construction des surfaces. L’artefact des résultats est le `global-frontier-preview` du run #52535495487 (ID 18151264554; SHA-256 `a5af7b6e830d84f6bf45c8970c212c6795b6310d1f056b9c2d1e8e3847cdef63`).
