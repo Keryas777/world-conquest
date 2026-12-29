@@ -174,7 +174,14 @@ static partial class GlobalFrontierLab
                 qualifiedBGraphSha256 = Convert.ToHexString(SHA256.HashData(sourceBytes)).ToLowerInvariant(),
                 cellCount = sourceCells.Length,
                 territoryCount = territoryCountsBefore.Count,
-                edgeCount = sourceEdges.Length
+                edgeCount = sourceEdges.Length,
+                edgeRebuild = new
+                {
+                    historicalBaselineEdgeCount = historicalEdgesForRebuild.Length,
+                    exactCandidateEdgeCount = sourceEdges.Length,
+                    newEdgesRelativeToHistorical = 0,
+                    criterion = "Retain historical candidate pairs whose Reconstruction B cell boundaries share a positive-length linear component under the previously qualified exact-contact procedure; the separate contact audit reports metric lengths and applies no new minimum."
+                }
             },
             candidate = new
             {
