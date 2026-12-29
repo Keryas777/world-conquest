@@ -363,7 +363,8 @@ static partial class GlobalFrontierLab
                 StringComparer.Ordinal);
             var restoredBorders = new HashSet<string>(StringComparer.Ordinal);
             var locallyRestoredBorders = new HashSet<string>(StringComparer.Ordinal);
-            var build = BuildTerritoriesForMethod(method.Key, borders, sourceLines, restoredBorders, coast, territories);
+            var build = BuildTerritoriesForMethod(method.Key, borders, sourceLines, restoredBorders, coast, territories,
+                allowFullUnionNodingFallback: true);
             var changed = ChangedTerritoryAdjacencies(sourceAdjacencies, GetTerritoryAdjacencies(build.Territories));
             var initialPolygonization = build;
             var initialAdjacencyChanges = changed.ToArray();
@@ -399,9 +400,7 @@ static partial class GlobalFrontierLab
                 else
                 {
                     // Recheck after restoring shared source contours around affected territories.
-                    // Keep the retry bounded: the world-wide robust union proved prohibitively slow
-                    // on this graph, so an incomplete local result falls back to the complete source
-                    // mask network below.
+                    // The initial pass has already tried full-union noding once; keep this local retry bounded.
                     build = BuildTerritoriesForMethod(method.Key, borders, sourceLines, restoredBorders, coast, territories,
                         allowFullUnionNodingFallback: false);
                     changed = ChangedTerritoryAdjacencies(sourceAdjacencies, GetTerritoryAdjacencies(build.Territories));
@@ -1446,7 +1445,7 @@ static partial class GlobalFrontierLab
         {
             var snapshot = new
             {
-                schema = "world-conquest.global-frontier-source-network-targeted-audit.v1",
+                schema = "world-conquest.global-frontier-source-network-targeted-audit.v2",
                 status,
                 generatedUtc = DateTime.UtcNow.ToString("O"),
                 activeCase,
@@ -1465,14 +1464,9 @@ static partial class GlobalFrontierLab
         var sourceCoverageTimer = Stopwatch.StartNew();
         var sourceMaskUnion = UnaryUnionOp.Union(territories.Values.Select(value => value.Geometry));
         Geometry? sourceCellUnion = null;
+        const string sourceCellUnionStatus = "deferred: targeted network comparison does not run a world-wide union of 9,895 cell polygons";
         string? sourceCellUnionError = null;
         object? sourceCellUnionConflictContext = null;
-        try { sourceCellUnion = UnaryUnionOp.Union(cells.Select(cell => cell.Geometry)); }
-        catch (Exception error)
-        {
-            sourceCellUnionError = $"{error.GetType().Name}: {error.Message}";
-            sourceCellUnionConflictContext = FindCellBoundariesNearTopologyConflict(cells, error.Message);
-        }
         var sourceMaskOverlapPairs = BuildTerritoryOverlapDiagnostics(territories.ToDictionary(item => item.Key,
             item => item.Value.Geometry, StringComparer.Ordinal));
         var sourceMaskAreaSum = territories.Values.Sum(value => SphericalAreaKm2(value.Geometry));
@@ -1513,15 +1507,14 @@ static partial class GlobalFrontierLab
             territoryMaskUnionComponents = PolygonComponentCount(sourceMaskUnion),
             territoryMaskUnionInteriorRings = PolygonHoleCount(sourceMaskUnion),
             sourceCellAreaSumKm2 = sourceCellAreaSum,
-            sourceCellUnionSucceeded = sourceCellUnion is not null,
+            sourceCellUnionComputed = false,
+            sourceCellUnionStatus,
             sourceCellUnionError,
             sourceCellUnionConflictContext,
-            sourceCellUnionAreaKm2 = sourceCellUnion is null ? (double?)null : SphericalAreaKm2(sourceCellUnion),
-            sourceCellUnionComponents = sourceCellUnion is null ? (int?)null : PolygonComponentCount(sourceCellUnion),
-            sourceCellUnionInteriorRings = sourceCellUnion is null ? (int?)null : PolygonHoleCount(sourceCellUnion),
-            territoryMaskVsSourceCellUnionSymmetricDifferenceKm2 = sourceCellUnion is null ? (double?)null :
-                SphericalAreaKm2(SafeDifference(sourceMaskUnion, sourceCellUnion)) +
-                SphericalAreaKm2(SafeDifference(sourceCellUnion, sourceMaskUnion)),
+            sourceCellUnionAreaKm2 = (double?)null,
+            sourceCellUnionComponents = (int?)null,
+            sourceCellUnionInteriorRings = (int?)null,
+            territoryMaskVsSourceCellUnionSymmetricDifferenceKm2 = (double?)null,
             gapReference = "The published cell union is the independent geometric reference available inside this repository; no external global land mask is used to classify source-mask gaps."
         };
         Console.WriteLine($"Source network targeted audit: mask-overlap pairs={sourceMaskOverlapPairs.Length}, global cell union success={sourceCellUnion is not null}, elapsed={sourceCoverageTimer.Elapsed.TotalSeconds:F1}s.");
