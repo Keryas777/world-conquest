@@ -88,9 +88,16 @@ jobs:
             fi
             if [[ -n "$changed" ]] &&
               ! echo "$changed" | grep -Ev '^(tools/CitySelection/(GlobalFrontierLab|GlobalFrontierReconstruction|VoronoiLab|Program)\.cs|\.github/workflows/city-selection-lab\.yml|docs/global-frontier-audit\.md)$' >/dev/null &&
-              (echo "$changed" | grep -q '^tools/CitySelection/VoronoiLab\.cs
+              { echo "$changed" | grep -Eq '^tools/CitySelection/(GlobalFrontierReconstruction|Program)\.cs$' ||
+                [[ "$changed" == ".github/workflows/city-selection-lab.yml" ]]; }; then
               source_network_targeted_only=true
             fi
+            if [[ "$source_network_targeted_only" == "true" ]]; then
+              source_network_only=true
+              global_only=true
+              viewer_only=false
+            fi
+
             if [[ -n "$changed" ]] &&
               ! echo "$changed" | grep -Ev '^(tools/CitySelection/(VoronoiLab|Program)\.cs|\.github/workflows/city-selection-lab\.yml)$' >/dev/null &&
               echo "$changed" | grep -q '^tools/CitySelection/VoronoiLab\.cs$'; then
