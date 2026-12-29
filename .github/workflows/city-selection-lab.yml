@@ -34,7 +34,7 @@ concurrency:
 jobs:
   run-lab:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
         with:
@@ -193,7 +193,7 @@ jobs:
         run: dotnet run --project tools/CitySelection/CitySelection.csproj --configuration Release -- --frontier-only
       - name: Run global frontier screening and reconstruction
         if: steps.scope.outputs.global_only == 'true' && steps.scope.outputs.viewer_only != 'true' && steps.scope.outputs.source_network_only != 'true' && steps.scope.outputs.phase13_qualification_only != 'true'
-        timeout-minutes: 60
+        timeout-minutes: 150
         run: dotnet run --project tools/CitySelection/CitySelection.csproj --configuration Release -- --global-frontier-phase21-only
       - name: Run Phase 1.3 geographic qualification
         if: steps.scope.outputs.global_only == 'true' && steps.scope.outputs.phase13_qualification_only == 'true'

@@ -629,3 +629,24 @@ L’écart entre les instantanés à 9 894 et 9 895 cellules provient de la sél
 La simplification mondiale est autorisée à titre expérimental à partir de B. Les quatre variantes à comparer restent Référence 40, Référence 85, Angles protégés et Adaptatif; Adaptatif est prioritaire pour l’expérimentation, sans être adopté comme méthode définitive. Les essais doivent reconstruire les surfaces territoriales et les cellules, comparer les adjacences et rapporter séparément les coûts géométriques, visuels et de rendu. La géométrie de référence, la géométrie simplifiée, le graphe logique et les propriétaires dynamiques restent des couches distinctes.
 
 Les décisions D-01, D-02, D-03, D-05, D-06 et D-07 ne sont plus « À DISCUTER ». D-02 demeure conditionnelle aux contacts courts; D-04 demeure ouverte. Toute adoption en production, fusion de la PR #71, changement de règle de gameplay ou dépense exige toujours une décision séparée.
+
+
+## Phase 2.1 — reprise instrumentée après le run 52505959916
+
+Le run GitHub Actions **52505959916** s’est terminé en échec au délai de 60 minutes (job **162439949427**). Il a néanmoins produit un checkpoint partiel, téléchargeable depuis [l’artefact 18142722032](https://github.com/Keryas777/world-conquest/actions/runs/52505959916/artifacts/18142722032), SHA-256 `ee35c7194618afa9097b94ceeab4f323fd69ff61a09b09fd8a9e0d2fe69971e4`. Ce checkpoint contient 9 895 cellules Adaptatif, mais son statut est `geometry-built-metrics-pending` et `topologyValidated=false` : il ne qualifie donc aucune variante.
+
+Constats observés dans les journaux :
+
+- La polygonisation Adaptatif initiale ne reconstruisait que 186/243 territoires, puis 187/243 après reprise locale. Les autres territoires étaient en repli sur B.
+- Le clipping des 9 895 cellules s’est terminé. L’audit d’adjacence retournait 26 468 paires, contre 26 177 dans le graphe candidat exact. Le comparateur ajoutait un buffer de tolérance et pouvait donc réintroduire des contacts tolérés exclus du candidat.
+- Une opération d’intersection multi-polygones a ensuite occupé environ 45 minutes sans nouveau journal, puis le pas a atteint son délai. La cause la plus probable dans le code était l’intersection globale des cellules reconstruites avec la masse terrestre; ce diagnostic est déduit de l’ordre des opérations et des journaux, pas d’un profilage instrumenté.
+
+Corrections préparées pour la reprise :
+
+- En cas de repli global de la polygonisation, réutiliser aussi les géométries de cellules B, afin d’éviter de fabriquer un autre graphe en re-clippant les mêmes cellules.
+- Comparer les adjacences par intersection linéaire exacte, sans buffer; le critère de longueur positive existant reste celui du graphe candidat. Aucun seuil universel de franchissement n’est ajouté.
+- Remplacer l’overlay mondial bloquant par des différences d’aires calculées par territoire. Les valeurs sont explicitement documentées comme sommes par territoire, sans déduplication globale des résidus inter-territoires.
+- Marquer la mesure côtière « inchangée par construction » : ces variantes portent sur les frontières terrestres et ne constituent pas une qualification indépendante de la simplification des côtes.
+- Porter le délai de l’étape de simplification à 150 minutes et celui du job à 180 minutes, pour permettre l’exécution des quatre variantes dans un même run.
+
+La qualification finale des 22 contacts courts reste ouverte. Le fichier d’audit précédent conserve des mesures sur 384 relations historiques absentes du graphe exact, mais la liste source qui identifie spécifiquement les 22 n’est pas persistée dans les documents examinés. Ne pas en déduire un seuil de gameplay ni attribuer arbitrairement 22 paires. Les 29 relations déjà qualifiées de non terrestres restent exclues.

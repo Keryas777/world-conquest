@@ -457,12 +457,13 @@ static partial class GlobalFrontierLab
             {
                 var targetTerritory = build.Territories[sourceCell.Territory];
                 var rawCell = rawVoronoiCells[sourceCell.Id];
-                // The territory contour may fall back to its canonical source mask when
-                // polygonization cannot preserve the world graph. Even in that case, rebuild
-                // each city cell from the current Voronoi sites and clip it to that mask; never
-                // silently copy the published cell layer as the reconstruction output.
-                var geometry = SafeIntersection(rawCell, targetTerritory);
-                var fallback = false;
+                // If the territory network falls back to B, retain the accepted B cell
+                // geometry as well. Re-clipping every Voronoi cell against those same masks
+                // would create a new cell graph while claiming no contour simplification.
+                var geometry = globalSourceFallback
+                    ? sourceCell.Geometry
+                    : SafeIntersection(rawCell, targetTerritory);
+                var fallback = globalSourceFallback;
                 var geometryRepaired = false;
                 if (geometry.IsEmpty)
                 {
@@ -547,24 +548,28 @@ static partial class GlobalFrontierLab
                     group => UnaryUnionOp.Union(group.Select(item => item.Geometry)), StringComparer.Ordinal);
             Console.WriteLine($"Global reconstruction {method.Key}: per-territory cell unions completed in {cellUnionTimer.Elapsed.TotalMinutes:F1} min.");
             var cellCoverageGaps = new Dictionary<string, double>(StringComparer.Ordinal);
+            var cellAreaGains = new Dictionary<string, double>(StringComparer.Ordinal);
             var cellOverlaps = new Dictionary<string, double>(StringComparer.Ordinal);
             foreach (var territory in territories)
             {
                 var cellUnion = rebuiltCellUnionByTerritory[territory.Key];
                 var targetArea = SphericalAreaKm2(build.Territories[territory.Key]);
+                var cellUnionArea = SphericalAreaKm2(cellUnion);
                 var coveredArea = SphericalAreaKm2(SafeIntersection(build.Territories[territory.Key], cellUnion));
                 cellCoverageGaps[territory.Key] = Math.Max(0, targetArea - coveredArea);
+                cellAreaGains[territory.Key] = Math.Max(0, cellUnionArea - coveredArea);
                 var sum = clips.Where(item => item.Cell.Territory == territory.Key).Sum(item => item.RebuiltAreaKm2);
-                cellOverlaps[territory.Key] = Math.Max(0, sum - SphericalAreaKm2(cellUnion));
+                cellOverlaps[territory.Key] = Math.Max(0, sum - cellUnionArea);
             }
 
             Console.WriteLine($"Global reconstruction {method.Key}: unioning rebuilt world cells.");
             var worldCellUnionTimer = Stopwatch.StartNew();
             var rebuiltWorld = UnaryUnionOp.Union(rebuiltCellUnionByTerritory.Values);
             Console.WriteLine($"Global reconstruction {method.Key}: world cell union completed in {worldCellUnionTimer.Elapsed.TotalMinutes:F1} min.");
-            var landOverlapArea = SphericalAreaKm2(SafeIntersection(rebuiltWorld, land));
-            var worldGained = Math.Max(0, SphericalAreaKm2(rebuiltWorld) - landOverlapArea);
-            var worldLost = Math.Max(0, SphericalAreaKm2(land) - landOverlapArea);
+            // These are sums of per-territory differences, not a de-duplicated global overlay.
+            // That avoids the global multi-polygon intersection which stalled the prior run.
+            var worldGained = cellAreaGains.Values.Sum();
+            var worldLost = cellCoverageGaps.Values.Sum();
             var rebuiltCellAreaSum = clips.Sum(item => item.RebuiltAreaKm2);
             var rebuiltCellOverlapArea = Math.Max(0, rebuiltCellAreaSum - SphericalAreaKm2(rebuiltWorld));
             var sourceCellOverlapArea = Math.Max(0, sourceCellAreaSum - sourceCellUnionArea);
@@ -579,7 +584,11 @@ static partial class GlobalFrontierLab
                 .ToHashSet(StringComparer.Ordinal);
             var territoryAdjacencyChanges = ChangedTerritoryAdjacencies(sourceAdjacencies, rebuiltTerritoryAdjacencies);
             var rebuiltTerritoryOverlaps = BuildTerritoryOverlapDiagnostics(build.Territories);
-            var coastDeviationKm = BoundarySymmetricDifferenceLengthKm(land, rebuiltWorld);
+            // The four current methods simplify land borders only; coastline input is preserved
+            // by construction. This is an invariant, not an independently measured coast overlay.
+            const double coastDeviationKm = 0;
+            const string coastBoundaryMetricStatus = "unchanged-by-construction";
+            const string coastBoundaryMetricNote = "Coastlines are not simplified in this land-border experiment; no independent coast quality result is claimed.";
             var sourceSeedCoveredCount = clips.Count(item => item.SourceSeedCovered);
             var rebuiltSeedCoveredCount = clips.Count(item => item.RebuiltSeedCovered);
 
@@ -684,6 +693,9 @@ static partial class GlobalFrontierLab
                 seedCoverageWorsenedCount = clips.Count(item => item.SourceSeedCovered && !item.RebuiltSeedCovered),
                 seedCoverageImprovedCount = clips.Count(item => !item.SourceSeedCovered && item.RebuiltSeedCovered),
                 coastBoundarySymmetricDifferenceKm = coastDeviationKm,
+                coastBoundaryMetricStatus,
+                coastBoundaryMetricNote,
+                worldAreaComparisonMethod = "sum of per-territory cell-union differences; not a de-duplicated global overlay",
                 sourceLandComponentCount = PolygonComponentCount(land),
                 rebuiltLandComponentCount = PolygonComponentCount(rebuiltWorld),
                 sourceLandHoleCount = PolygonHoleCount(land),
@@ -2807,7 +2819,7 @@ static partial class GlobalFrontierLab
             foreach (var j in index.Query(envelope))
             {
                 if (j <= i) continue;
-                if (SharesBoundaryWithinSourceTolerance(cells[i].Geometry, cells[j].Geometry))
+                if (SharesExactLinearBoundary(cells[i].Geometry, cells[j].Geometry))
                     output.Add(CellPairKey(cells[i].Cell.Id, cells[j].Cell.Id));
             }
         }
@@ -2815,17 +2827,15 @@ static partial class GlobalFrontierLab
         return output;
     }
 
-    private static bool SharesBoundaryWithinSourceTolerance(Geometry a, Geometry b)
+    private static bool SharesExactLinearBoundary(Geometry a, Geometry b)
     {
         try
         {
+            // Keep the existing candidate definition: a positive shared line longer
+            // than the source coordinate precision. Do not buffer and do not invent a
+            // minimum gameplay crossing length here.
             var shared = a.Boundary.Intersection(b.Boundary);
-            if (EnumerateLines(shared).Any(line => line.Length > 1e-6)) return true;
-        }
-        catch { }
-        try
-        {
-            return a.Boundary.Buffer(1e-5).Intersection(b.Boundary.Buffer(1e-5)).Area > 5e-10;
+            return EnumerateLines(shared).Any(line => line.Length > 1e-6);
         }
         catch { return false; }
     }
