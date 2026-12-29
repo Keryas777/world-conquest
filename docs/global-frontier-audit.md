@@ -659,3 +659,35 @@ Le run GitHub Actions [52518547730](https://github.com/Keryas777/world-conquest/
 Les quatre variantes ont échoué au contrôle de reconstruction territoriale et ont basculé entièrement vers les géométries B. Les premières polygonisations ont attribué 186/243 territoires pour Adaptatif, 185/243 pour Référence 40, 184/243 pour Référence 85 et 184/243 pour Angles protégés. La reprise locale a obtenu 187/243 pour chacune; les 56 territoires restants ont déclenché le repli global. Le résultat final affiche néanmoins 9 895 cellules valides et 26 177 adjacences, parce que les cellules sources B ont aussi été conservées. Ces comptes ne valident donc pas les variantes simplifiées et ne démontrent pas la conservation de leur graphe après simplification.
 
 Aucune variante n’est qualifiée; aucune n’est recommandée pour la production. Le viewer n’a pas été publié. L’étape de lecture réutilisée qui suit extrait des artefacts existants les codes des territoires manquants, les différences d’adjacence et les mesures de provenance, sans relancer la géométrie mondiale.
+
+
+## Phase 2.1 — détail des rattachements, du graphe et des échecs de reconstruction
+
+L’extraction du rapport sur l’artefact [18148391424](https://github.com/Keryas777/world-conquest/actions/runs/52518547730/artifacts/18148391424) confirme les valeurs suivantes : reconstruction B à 9 895 cellules, 243 territoires, 26 177 arêtes de cellules, 322 couples de territoires bord à bord, 3 843 composantes terrestres et 1 577 trous. Les masques de territoire ont 271 paires qui se recouvrent, pour une somme pairwise de 2,2143 km². La qualification des variantes doit distinguer ces recouvrements source des anomalies ajoutées par une méthode; le repli actuel empêche encore cette comparaison.
+
+| Ville | Cellule stable | Rattachement avant → après | Propriétaire avant → après | Population | Coordonnées sources | Géométrie conservée |
+|---|---:|---|---|---:|---|---|
+| Kafia Kingi | 373130 | SS → SD | SS → SS | 16 000 | 9,27345° N; 24,41701° E | Oui |
+| Dzhankoy | 709334 | UA → XC | UA → UA | 41 731 | 45,71310° N; 34,39273° E | Oui |
+| Abū Músá | 400747 | IR → IR | AE → AE | 4 213 | 25,86698° N; 55,02363° E | Oui |
+
+Le candidat conserve les trois identifiants, coordonnées, géométries et populations. Les comptes effectifs changent seulement de SD 77→78, SS 23→22, UA 75→74 et XC 5→6. Abū Músá ne change pas de compte territorial, car B le rattachait déjà à IR. La formule des quotas n’a pas changé, aucune ville n’a été resélectionnée et les quotas théoriques n’ont pas été recalculés faute de tables de quotas dans cette expérience.
+
+La qualification persistée dans le candidat couvre 384 arêtes historiques absentes du graphe exact, avec mesures métriques et sans longueur minimale universelle : 54 contacts ponctuels, 206 intersections surfaciques sans frontière linéaire, 34 cas classés séparés par l’eau avec un plus proche intervalle, 90 cas disjoints à distance mesurée. Les 54 contacts ponctuels et les 90 cas disjoints sont marqués pour revue dans ce fichier; leurs couples de cellules et territoires, types d’intersection, longueurs historiques, distances et composantes sont dans `global-frontier-phase21-contact-qualification.json`. Le candidat exact reste à 26 177 arêtes; aucun de ces cas n’a été ajouté automatiquement.
+
+Le rapport de phase 1.5 indiquait 22 contacts ponctuels ou très courts parmi 92 relations, mais ne conservait pas leurs identifiants dans le journal accessible. L’artefact courant décrit 384 différences entre le graphe historique et B et ne porte pas de marqueur reliant une partie précise à ces 22. Je ne les assimile donc pas aux 54 contacts ponctuels ni aux 22 couples territoriaux présents dans une autre classe de mesures. Leur décision individuelle reste ouverte jusqu’à récupération de la liste de référence. Les 29 relations historiques déjà qualifiées de non terrestres restent exclues.
+
+| Méthode | Territoires attribués, premier essai → reprise locale | Repli global | Cellules identiques à B | Sommets | Fichier |
+|---|---:|---:|---:|---:|---:|
+| Adaptatif | 186 → 187 / 243 | Oui | 9 895 / 9 895 | 592 067 | 18 882 729 octets |
+| Référence 40 | 185 → 187 / 243 | Oui | 9 895 / 9 895 | 592 067 | 18 882 759 octets |
+| Référence 85 | 184 → 187 / 243 | Oui | 9 895 / 9 895 | 592 067 | 18 882 767 octets |
+| Angles protégés | 184 → 187 / 243 | Oui | 9 895 / 9 895 | 592 067 | 18 882 809 octets |
+
+Les quatre sorties ont le même SHA-256 géométrique `cb30b4e05b7d6758bb883eead0e6a524fb3ad7d974f265c62ac749431ee91472`, 0 cellule gagnée ou perdue par simplification, et 0 % de réduction effective des sommets. Chaque reprise locale laisse les mêmes 56 territoires sans face reconstruite : `AD AF AL AT BE BG BI BN BO BT BW CF CG CH CM CZ DJ DZ EH GE GF GM GN GT HU IL IQ KG LA LB LI LS LU LV MA MD ME MK ML NE NP PL PY RO RS RW SI SK SN SY SZ TD TG UG UY XK`. Cette liste identique après restauration des contours montre que le blocage n’est pas propre au paramètre de l’une des quatre méthodes. Elle ne permet pas de choisir une variante.
+
+Le bilan de position des germes indique 371 cellules dont le germe est hors de son masque territorial et 2 germes à l’intérieur du territoire mais hors de leur cellule source. C’est une mesure de référence, pas encore une comparaison A/B/C. Aucun germe n’a été déplacé. La question D-04 reste ouverte.
+
+Le commit `5f4e31f9b462658deb42e802070a725209df0330` a exécuté le rapport réutilisé [52533013375](https://github.com/Keryas777/world-conquest/actions/runs/52533013375) avec succès : Build réussi; reconstruction mondiale, Playwright et upload ignorés. Il a servi uniquement à extraire les résultats ci-dessus.
+
+Une qualification ciblée du réseau source est lancée sur les échantillons déjà définis (Europe occidentale, Balkans/Europe centrale, Afrique centrale et orientale, Amérique du Sud, puis France, Allemagne, Pays-Bas, Tchad et Rwanda isolés). Elle compare le réseau partagé/côte actuel à la noding et polygonisation des contours sources complets, avec diagnostic d’intersections et de surfaces. Elle doit préciser si les 56 absences proviennent de contours manquants, de recouvrements, d’îles ou de l’attribution des faces. Ce travail est ciblé sur la réparation du protocole et ne qualifie pas encore de méthode simplifiée.

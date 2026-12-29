@@ -724,7 +724,7 @@ static partial class GlobalFrontierLab
                 sourceContourBorderCount = restoredBorders.Count,
                 globalSourceContourFallback = globalSourceFallback,
                 globalSourceContourFallbackReason = globalSourceFallback
-                    ? "Direct and locally restored polygonization did not close the territory graph; canonical source territory masks were restored. City cells are still regenerated from the current Voronoi sites unless an explicit per-cell fallback is counted."
+                    ? "Direct and locally restored polygonization did not close the territory graph; canonical Reconstruction B territory masks and B cell geometries were retained, so no contour simplification was accepted."
                     : null,
                 indexedLineNodingApplied = true,
                 fullUnionNodingFallback = build.FullUnionNodingFallback,
@@ -736,7 +736,9 @@ static partial class GlobalFrontierLab
                 cellsIdenticalToSourceGeometryCount = clips.Count(item => item.Geometry.EqualsExact(item.Cell.Geometry)),
                 cellsChangedFromSourceGeometryCount = clips.Count(item => !item.Geometry.EqualsExact(item.Cell.Geometry)),
                 contourSimplificationAccepted = !globalSourceFallback,
-                cellReconstructionMethod = "Delaunay-backed planar Voronoi per geographic territory, clipped to the accepted territory mask",
+                cellReconstructionMethod = globalSourceFallback
+                    ? "Canonical Reconstruction B cell geometries retained after territorial network fallback"
+                    : "Delaunay-backed planar Voronoi per geographic territory, clipped to the accepted territory mask",
                 topologyValidated = !globalSourceFallback &&
                     clips.Count == cells.Length && emptyCells == 0 && invalidCells == 0 &&
                     build.Territories.Count == territories.Count && build.MissingTerritoryCount == 0 &&

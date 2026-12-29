@@ -88,7 +88,9 @@ jobs:
             fi
             if [[ -n "$changed" ]] &&
               ! echo "$changed" | grep -Ev '^(tools/CitySelection/(GlobalFrontierLab|GlobalFrontierReconstruction|VoronoiLab|Program)\.cs|\.github/workflows/city-selection-lab\.yml|docs/global-frontier-audit\.md)$' >/dev/null &&
-              echo "$changed" | grep -q '^tools/CitySelection/VoronoiLab\.cs$'; then
+              (echo "$changed" | grep -q '^tools/CitySelection/VoronoiLab\.cs$' ||
+               (echo "$changed" | grep -q '^tools/CitySelection/GlobalFrontierReconstruction\.cs$' &&
+                echo "$changed" | grep -q '^docs/global-frontier-audit\.md$')); then
               source_network_targeted_only=true
             fi
             if [[ -n "$changed" ]] &&
@@ -217,6 +219,10 @@ jobs:
         if: steps.scope.outputs.global_only == 'true' && steps.scope.outputs.viewer_only != 'true' && steps.scope.outputs.source_network_only == 'true' && steps.scope.outputs.source_network_targeted_only == 'true' && steps.scope.outputs.douala_serialization_only != 'true' && steps.scope.outputs.phase13_qualification_only != 'true'
         timeout-minutes: 25
         run: dotnet run --project tools/CitySelection/CitySelection.csproj --configuration Release -- --global-frontier-territory-adjacency-delta-only
+      - name: Run targeted source network polygonization cases
+        if: steps.scope.outputs.global_only == 'true' && steps.scope.outputs.viewer_only != 'true' && steps.scope.outputs.source_network_only == 'true' && steps.scope.outputs.source_network_targeted_only == 'true' && steps.scope.outputs.phase13_qualification_only != 'true'
+        timeout-minutes: 25
+        run: dotnet run --project tools/CitySelection/CitySelection.csproj --configuration Release -- --global-frontier-source-network-targeted-only
       - name: Run source network polygonization audit only
         if: steps.scope.outputs.global_only == 'true' && steps.scope.outputs.viewer_only != 'true' && steps.scope.outputs.source_network_only == 'true' && steps.scope.outputs.source_network_targeted_only != 'true' && steps.scope.outputs.phase13_qualification_only != 'true'
         timeout-minutes: 25
