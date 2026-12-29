@@ -650,3 +650,12 @@ Corrections préparées pour la reprise :
 - Porter le délai de l’étape de simplification à 150 minutes et celui du job à 180 minutes, pour permettre l’exécution des quatre variantes dans un même run.
 
 La qualification finale des 22 contacts courts reste ouverte. Le fichier d’audit précédent conserve des mesures sur 384 relations historiques absentes du graphe exact, mais la liste source qui identifie spécifiquement les 22 n’est pas persistée dans les documents examinés. Ne pas en déduire un seuil de gameplay ni attribuer arbitrairement 22 paires. Les 29 relations déjà qualifiées de non terrestres restent exclues.
+
+
+## Phase 2.1 — résultats du run mondial 52518547730
+
+Le run GitHub Actions [52518547730](https://github.com/Keryas777/world-conquest/actions/runs/52518547730) a exécuté les quatre reconstructions mondiales en 50 min 31 s pour l’étape principale. Les tests Playwright WebKit ont réussi en portrait (320×568, 375×667, 390×844, 430×932) et paysage (844×390). L’artefact complet est [18148391424](https://github.com/Keryas777/world-conquest/actions/runs/52518547730/artifacts/18148391424), SHA-256 `90c076283aeca32514ad22f03ffad583e4be22431a9b47d3bd1656f6a28b714b`; le paquet viewer préparé est [18148830666](https://github.com/Keryas777/world-conquest/actions/runs/52518547730/artifacts/18148830666), SHA-256 `26f60fee4034848fc548655c33d83eb0fa5307dbdd2b1919e729ba0479a91821`.
+
+Les quatre variantes ont échoué au contrôle de reconstruction territoriale et ont basculé entièrement vers les géométries B. Les premières polygonisations ont attribué 186/243 territoires pour Adaptatif, 185/243 pour Référence 40, 184/243 pour Référence 85 et 184/243 pour Angles protégés. La reprise locale a obtenu 187/243 pour chacune; les 56 territoires restants ont déclenché le repli global. Le résultat final affiche néanmoins 9 895 cellules valides et 26 177 adjacences, parce que les cellules sources B ont aussi été conservées. Ces comptes ne valident donc pas les variantes simplifiées et ne démontrent pas la conservation de leur graphe après simplification.
+
+Aucune variante n’est qualifiée; aucune n’est recommandée pour la production. Le viewer n’a pas été publié. L’étape de lecture réutilisée qui suit extrait des artefacts existants les codes des territoires manquants, les différences d’adjacence et les mesures de provenance, sans relancer la géométrie mondiale.
