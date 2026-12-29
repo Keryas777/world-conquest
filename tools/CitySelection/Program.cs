@@ -197,17 +197,14 @@ static class Program
         {
             var qualifiedBGraph = Path.Combine("data", "generated", "global-frontier-preview",
                 "global-frontier-experimental-voronoi-graph.json");
-            var inputGraph = File.Exists(qualifiedBGraph)
-                ? qualifiedBGraph
-                : Path.Combine("docs", "voronoi-graph.json");
-            var localGraph = Path.Combine(outDir, "voronoi-graph.json");
-            if (!File.Exists(inputGraph))
-                throw new FileNotFoundException("Targeted source network audit requires Reconstruction B or docs/voronoi-graph.json.", inputGraph);
+            if (!File.Exists(qualifiedBGraph))
+                throw new FileNotFoundException(
+                    "Targeted source network audit requires the qualified Reconstruction B artifact; refusing historical graph fallback.",
+                    qualifiedBGraph);
 
-            File.Copy(inputGraph, localGraph, overwrite: true);
-            Console.WriteLine(File.Exists(qualifiedBGraph)
-                ? "Targeted source network audit input: Phase 2.1 qualified Reconstruction B artifact."
-                : "Targeted source network audit input: published historical repository graph.");
+            var localGraph = Path.Combine(outDir, "voronoi-graph.json");
+            File.Copy(qualifiedBGraph, localGraph, overwrite: true);
+            Console.WriteLine("Targeted source network audit input: Phase 2.1 qualified Reconstruction B artifact.");
             GlobalFrontierLab.RunSelfTests();
             VoronoiLab.RunSerializationSelfTests();
             await VoronoiLab.RunTerritorySourceProvenanceAuditAsync(outDir);
