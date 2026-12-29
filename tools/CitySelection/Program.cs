@@ -206,7 +206,7 @@ static class Program
 
             File.Copy(inputGraph, localGraph, overwrite: true);
             Console.WriteLine(File.Exists(qualifiedBGraph)
-                ? "Targeted source network audit input: qualified Reconstruction B artifact."
+                ? "Targeted source network audit input: Phase 2.1 qualified Reconstruction B artifact."
                 : "Targeted source network audit input: published historical repository graph.");
             GlobalFrontierLab.RunSelfTests();
             VoronoiLab.RunSerializationSelfTests();

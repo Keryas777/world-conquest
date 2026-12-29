@@ -702,3 +702,8 @@ Sur l’Europe occidentale, les Balkans/Europe centrale, l’Afrique centrale/or
 La variante construite depuis les contours territoriaux complets et noded/dissous par `UnaryUnion` reconstruit 9/9, 14/14, 13/13 et 6/6 territoires; zéro territoire invalide ou manquant, zéro dangle, zéro cut edge et zéro adjacence modifiée dans ces quatre échantillons. Les cas isolés France, Allemagne, Pays-Bas, Tchad et Rwanda se reconstruisent déjà sans écart avec les deux réseaux.
 
 Le contrôle mondial de ce run historique a recensé 296 paires de masques territoriaux qui se recouvrent; l’union des cellules source n’a pas abouti. Ces chiffres appartiennent au graphe historique, pas à B. Prochaine vérification : réexécuter le même échantillonnage sur l’artefact qualifié de Reconstruction B avant tout changement mondial de la construction des surfaces. L’artefact des résultats est le `global-frontier-preview` du run #52535495487 (ID 18151264554; SHA-256 `a5af7b6e830d84f6bf45c8970c212c6795b6310d1f056b9c2d1e8e3847cdef63`).
+
+
+### Workflow scope correction, 29 décembre 2026
+
+Le run #52539958363 a révélé que le filtre `source_network_targeted_only` ne reconnaissait pas un changement de `Program.cs` accompagné du présent journal. Il a donc été interrompu avant tout calcul mondial. Le filtre accepte maintenant ce couple de fichiers; le prochain run doit télécharger l’artefact B de la campagne précédente et exécuter uniquement les cas d’échantillon. Le run interrompu ne constitue pas un résultat de qualification.
