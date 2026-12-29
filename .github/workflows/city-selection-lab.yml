@@ -231,7 +231,7 @@ jobs:
         timeout-minutes: 2
         run: dotnet run --project tools/CitySelection/CitySelection.csproj --configuration Release -- --douala-serialization-diagnostic-only
       - name: Run targeted exclusive-mask adjacency delta audit
-        if: steps.scope.outputs.global_only == 'true' && steps.scope.outputs.viewer_only != 'true' && steps.scope.outputs.source_network_only == 'true' && steps.scope.outputs.source_network_targeted_only == 'true' && steps.scope.outputs.douala_serialization_only != 'true' && steps.scope.outputs.phase13_qualification_only != 'true'
+        if: steps.scope.outputs.global_only == 'true' && steps.scope.outputs.viewer_only != 'true' && steps.scope.outputs.source_network_only == 'true' && steps.scope.outputs.source_network_targeted_only != 'true' && steps.scope.outputs.douala_serialization_only != 'true' && steps.scope.outputs.phase13_qualification_only != 'true'
         timeout-minutes: 25
         run: dotnet run --project tools/CitySelection/CitySelection.csproj --configuration Release -- --global-frontier-territory-adjacency-delta-only
       - name: Run targeted source network polygonization cases
