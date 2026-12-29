@@ -118,7 +118,7 @@ jobs:
           echo "run_id=${run_id}" >> "$GITHUB_OUTPUT"
           echo "Reusing Phase 1.3 artifact ${artifact_id} from run ${run_id}."
       - name: Download reusable Phase 1.3 data
-        if: github.event_name == 'pull_request' && steps.scope.outputs.viewer_only == 'true'
+        if: github.event_name == 'pull_request' && (steps.scope.outputs.viewer_only == 'true' || (steps.scope.outputs.global_only == 'true' && steps.scope.outputs.source_network_only != 'true' && steps.scope.outputs.phase13_qualification_only != 'true'))
         uses: actions/download-artifact@v4
         with:
           name: global-frontier-phase13-complete
